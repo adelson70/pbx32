@@ -107,6 +107,7 @@ Detalhes e ressalvas em `DESENVOLVIMENTO.md`.
 Sem TLS/SRTP, SIP por TCP, presença/BLF, vídeo, Opus ou correio de voz. Um aparelho por ramal. Até 10 ramais,
 16 grupos, 8 filas, 8 URAs, 32 canais de áudio. Testado com pjsua (PJSIP 2.18, a versão do softphone Echo);
 nenhum aparelho físico ainda.
+O que falta e o plano: [PENDENCIAS.md](PENDENCIAS.md).
 
 ## Instalar do zero
 

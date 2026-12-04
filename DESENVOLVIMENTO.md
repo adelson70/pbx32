@@ -12,6 +12,8 @@ interface leve (menu lateral; visual caprichado desde 2026-12-03, mas sem biblio
 página gzip ~16 KB) e o sistema o mais leve e rápido possível, com o máximo de trabalho
 nos telefones (por isso a mídia direta).
 
+**Lacunas a fazer depois** (TLS/cifragem e outras): `PENDENCIAS.md`.
+
 ## Mapa
 
 | Arquivo | Conteúdo |
@@ -112,7 +114,7 @@ Visualizador SSE aberto ~2 h: 7 reinícios, todos gravações de firmware (motiv
 
 ## Pontos para revisão de código e segurança
 
-- HTTP Basic e SIP sem TLS: senhas trafegam na rede local. Não expor à internet.
+- HTTP Basic sem TLS expõe a senha de admin e as dos ramais na rede local; no SIP trafega só o digest. Não expor à internet.
 - `/prov/TOKEN` (login do Echo por QR) responde sem a senha do painel, uma vez só (5 min, até 4 ativos, só na RAM),
   com a conta cifrada em AES-128-GCM pela chave do QR. O painel em HTTP transmite token e chave ao navegador:
   quem ouvir o carregamento do painel (que já expõe a senha de admin no Basic) consegue a conta.
