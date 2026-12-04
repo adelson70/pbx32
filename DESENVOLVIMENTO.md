@@ -2,6 +2,7 @@
 
 PBX SIP single-tenant num ESP32 DevKit (ESP32-D0WD-V3, 4 MB, sem PSRAM). Escrito em 2026-12-03, revisto no mesmo dia.
 **Decisão do dono: no máximo 10 ramais** (`MAX_EXTS`); o painel mostra sempre as 10 vagas. Dimensione tudo por isso.
+Um aparelho (IP) só registra um ramal por vez (`one_per_device`, padrão ligado; os testes desligam).
 Correio de voz foi removido a pedido do dono (sem `*97`, sem tela Recados).
 Placa em `/dev/ttyUSB0`; no último teste, IP `192.168.10.147` (DHCP, pode mudar). Uso e recursos: `README.md`.
 
@@ -33,7 +34,7 @@ Grafo do código: `graphify-out/` (`graphify explain "Pbx"`; atualizar com `grap
 ## Comandos
 
 ```sh
-make test                    # build de PC + 32 testes (portas 15060/18080, 10000+)
+make test                    # build de PC + 33 testes (portas 15060/18080, 10000+)
 python3 test/pjsua_test.py [--device IP]   # 5 cenários com pjsua real (PJSIP 2.18; antes: tools/build_pjsua.sh)
 make flash                   # grava firmware (a serial falha às vezes: repetir)
 make fs                      # regrava dados: APAGA configuração e áudios enviados da placa

@@ -105,7 +105,10 @@ string Pbx::applyConfig(const string &text) {
   }
   refreshFs();
   for (auto it = regs_.begin(); it != regs_.end();) {
-    if (!cfg.ext(it->first)) it = regs_.erase(it);
+    bool drop = !cfg.ext(it->first);
+    // regra recém-ligada: fica só o primeiro ramal de cada aparelho
+    for (auto o = regs_.begin(); cfg.onePerDevice && o != it; ++o) drop |= o->second.addr.ip == it->second.addr.ip;
+    if (drop) it = regs_.erase(it);
     else ++it;
   }
   trunkUp_ = false;
@@ -417,6 +420,15 @@ void Pbx::onRegister(SipMsg &m, const Addr &from) {
       logf("ramal %s saiu", user.c_str());
     } else if (c != "*") {
       secs = secs < 60 ? 60 : secs > 3600 ? 3600 : secs;
+      // quem já está registrado deste IP pode renovar; outro ramal no mesmo aparelho, não
+      auto mine = regs_.find(user);
+      if (cfg.onePerDevice && (mine == regs_.end() || mine->second.addr.ip != from.ip))
+        for (auto &o : regs_)
+          if (o.first != user && o.second.addr.ip == from.ip) {
+            logf("ramal %s recusado: %s já usa o ramal %s", user.c_str(), from.ipStr().c_str(), o.first.c_str());
+            respond(m, from, 403, "Aparelho ja usa outro ramal");
+            return;
+          }
       bool isNew = !regs_.count(user) || !(regs_[user].addr == from);
       Registration &r = regs_[user];
       r.addr = from;

@@ -217,6 +217,9 @@ string Config::parse(const string &text) {
     } else if (k == "ptime") {
       c.ptime = atoi(v.c_str());
       if (c.ptime != 20 && c.ptime != 40 && c.ptime != 60) return "ptime: 20, 40 ou 60";
+    } else if (k == "one_per_device") {
+      if (v != "0" && v != "1") return "one_per_device: 0 ou 1";
+      c.onePerDevice = v == "1";
     } else if (k == "direct_media") {
       if (v != "0" && v != "1") return "direct_media: 0 ou 1";
       c.directMedia = v == "1";
@@ -262,5 +265,6 @@ string Config::serialize() const {
   s += fmt("ring_seconds=%d\n", ringSeconds);
   if (ptime != 20) s += fmt("ptime=%d\n", ptime);
   if (!directMedia) s += "direct_media=0\n";
+  if (!onePerDevice) s += "one_per_device=0\n";
   return s;
 }

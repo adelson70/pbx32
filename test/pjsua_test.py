@@ -5,6 +5,7 @@ Cada telefone toca um tom próprio (440, 1000 ou 1700 Hz) e grava o que ouve; o 
 gravação se o tom do outro lado chegou. Sem --device usa o build de PC.
 Senhas vão para arquivos de configuração do pjsua num diretório temporário privado.
 """
+import atexit
 import argparse, base64, json, math, os, pathlib, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 import urllib.request, wave
 
@@ -50,6 +51,11 @@ def status():
 
 
 ORIGINAL = http("/api/config")
+if "one_per_device=0" not in ORIGINAL:
+    # os telefones de teste saem deste mesmo IP: desliga a regra e devolve no fim
+    atexit.register(lambda saved=ORIGINAL: args.device and http("/api/config", saved))
+    http("/api/config", ORIGINAL + "one_per_device=0\n")
+    ORIGINAL = http("/api/config")
 PASS = {m.group(1): m.group(2) for m in re.finditer(r"^ext=(\d+)\|[^|]*\|([^|]*)\|", ORIGINAL, re.M)}
 
 

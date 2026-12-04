@@ -56,6 +56,7 @@ struct Config {
   int tz = -3;  // fuso em horas (o relógio da placa vem do NTP em UTC)
   int ringSeconds = 20;
   int ptime = 20;
+  bool onePerDevice = true;  // um IP só registra um ramal por vez
   bool directMedia = true;  // áudio de ramal para ramal sem passar pela placa  // 40 ms = metade dos pacotes no ar (o telefone precisa aceitar)
 
   Extension *ext(const string &num);

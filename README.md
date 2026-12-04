@@ -23,7 +23,10 @@ Reserve o IP da placa no roteador para os telefones não perderem o servidor.
 | URA | menu "digite 1 para…" com anúncio próprio |
 | Áudios | trocar música de espera e anúncios; mostra o espaço livre |
 | Rotas | plano de discagem: regras de saída (padrão, tirar/incluir dígitos, ramais permitidos) e de entrada (número discado, bina, dias, horário, destino), com teste |
-| Geral | tempo de toque, pacote de áudio, áudio direto entre ramais, fuso horário, tronco da operadora, códigos |
+| Geral | tempo de toque, pacote de áudio, áudio direto entre ramais, um só ramal por aparelho, fuso horário, tronco da operadora, códigos |
+
+**Um ramal por aparelho** (ligado por padrão, `one_per_device=1`): um endereço IP com um ramal registrado recebe
+403 ao tentar registrar outro, até o primeiro sair ou o registro vencer (no máximo 1 h).
 
 ## QR para o celular (login do Echo)
 

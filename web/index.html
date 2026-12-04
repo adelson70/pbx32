@@ -88,7 +88,7 @@ const h2=(t,n)=>el('h2',{},t,n!=null?span('',n):null);
 const DAYS=['seg','ter','qua','qui','sex','sáb','dom'];
 
 // ---------- configuração: texto <-> modelo ----------
-function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['','5060','',''],ring:'20',ptime:'20',direct:'1',tz:'-3'};
+function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['','5060','',''],ring:'20',ptime:'20',direct:'1',one:'1',tz:'-3'};
  for(const line of t.split('\n')){const i=line.indexOf('=');if(!line||line[0]=='#'||i<0)continue;
   const k=line.slice(0,i),f=line.slice(i+1).split('|');
   if(k=='ext')m.ext.push({num:f[0],name:f[1],pass:f[2],fa:f[3]||'',fb:f[4]||'',fn:f[5]||'',dnd:f[6]=='1'});
@@ -98,7 +98,7 @@ function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['
   if(k=='out')m.out.push({name:f[0],pat:f[1]||'',strip:f[2]||'0',pre:f[3]||'',exts:f[4]||''});
   if(k=='in')m.in.push({name:f[0],did:f[1]||'',cid:f[2]||'',days:f[3]||'',hours:f[4]||'',dest:f[5]||''});
   if(k=='trunk')m.trunk=f.slice(0,4);
-  if(k=='ring_seconds')m.ring=f[0];if(k=='ptime')m.ptime=f[0];if(k=='direct_media')m.direct=f[0];if(k=='tz')m.tz=f[0]}
+  if(k=='ring_seconds')m.ring=f[0];if(k=='ptime')m.ptime=f[0];if(k=='direct_media')m.direct=f[0];if(k=='one_per_device')m.one=f[0];if(k=='tz')m.tz=f[0]}
  return m}
 const clean=v=>String(v??'').replace(/[|\r\n]/g,' ').trim();
 function serialize(m){const L=(k,a)=>k+'='+a.map(clean).join('|');const out=[];
@@ -109,7 +109,7 @@ function serialize(m){const L=(k,a)=>k+'='+a.map(clean).join('|');const out=[];
  if(clean(m.trunk[0]))out.push(L('trunk',[0,1,2,3].map(i=>m.trunk[i]||'')));
  m.out.forEach(r=>out.push(L('out',[r.name,r.pat,r.strip,r.pre,r.exts])));
  m.in.forEach(r=>out.push(L('in',[r.name,r.did,r.cid,r.days,r.hours,r.dest])));
- out.push('ring_seconds='+clean(m.ring),'ptime='+clean(m.ptime),'direct_media='+clean(m.direct),'tz='+clean(m.tz));return out.join('\n')+'\n'}
+ out.push('ring_seconds='+clean(m.ring),'ptime='+clean(m.ptime),'direct_media='+clean(m.direct),'one_per_device='+clean(m.one),'tz='+clean(m.tz));return out.join('\n')+'\n'}
 // Sempre 10 vagas de ramal (o limite do PBX); vaga sem número não é salva.
 const blank=()=>({num:'',name:'',pass:'',fa:'',fb:'',fn:'',dnd:false});
 async function loadCfg(){C=parse(await(await fetch('/api/config')).text());while(C.ext.length<10)C.ext.push(blank());saved=serialize(C);dirty=false}
@@ -307,6 +307,7 @@ Rotas(){const off=!clean(C.trunk[0]);
 Geral(){const t=C.trunk,row=(l,i,n)=>[l,el('input',{value:t[i]||'',size:n||24,type:i==3?'password':'text',oninput:e=>{t[i]=e.target.value;dirty=true}})];
  return[h2('Toque e áudio'),table(['Opção','Valor'],[['Segundos tocando antes de desviar',field(C,'ring',5)],['Pacote de áudio (40 ms dobra a folga do Wi-Fi)',field(C,'ptime',[['20','20 ms'],['40','40 ms'],['60','60 ms']],'select')],
    ['Áudio direto entre ramais (a placa só sinaliza)',field(C,'direct',[['1','sim'],['0','não']],'select')],
+   ['Um só ramal por aparelho (por endereço IP)',field(C,'one',[['1','sim'],['0','não']],'select')],
    ['Fuso horário (vale para os horários das rotas)',field(C,'tz',[['-2','UTC−2 · Fernando de Noronha'],['-3','UTC−3 · Brasília'],['-4','UTC−4 · Manaus'],['-5','UTC−5 · Rio Branco'],['0','UTC']],'select')]]),
   h2('Operadora (tronco SIP)','deixe o host vazio para desligar; as regras ficam em Rotas'),table(['Opção','Valor'],[row('Host',0),row('Porta',1,6),row('Usuário',2),row('Senha',3)]),
   saveBar(),

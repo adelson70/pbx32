@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Suíte ponta a ponta. Sem argumentos testa o build de PC; com --device IP testa a placa."""
-import argparse, base64, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time, traceback, urllib.request, urllib.error
+import argparse, atexit, base64, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time, traceback, urllib.request, urllib.error
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "test"))
@@ -49,6 +49,11 @@ def http(path, data=None, auth=True, xhdr=True, raw=False):
 
 
 ORIGINAL = http("/api/config")[1]
+if "one_per_device=0" not in ORIGINAL:
+    # todos os telefones de teste saem deste mesmo IP: desliga a regra e devolve no fim
+    atexit.register(lambda saved=ORIGINAL: args.device and http("/api/config", saved))
+    assert http("/api/config", ORIGINAL + "one_per_device=0\n")[0] == 200
+    ORIGINAL = http("/api/config")[1]
 PASS = {m.group(1): m.group(2) for m in re.finditer(r"^ext=(\d+)\|[^|]*\|([^|]*)\|", ORIGINAL, re.M)}
 
 
@@ -134,6 +139,22 @@ def estado_do_ramal_no_painel():
     a.register(expires=0)
     b.register(expires=0)
     assert st("100") == st("101") == (False, "")
+
+
+@test
+def um_ramal_por_aparelho():
+    code, text = http("/api/config", ORIGINAL.replace("one_per_device=0\n", ""))
+    assert code == 200, text
+    try:
+        a = phone("100")
+        a.register()  # renovar o próprio ramal pode
+        b = UA("101", PASS["101"], (HOST, SIP_PORT), LOCAL)
+        b.register(expect=403)
+        a.register(expires=0)
+        b.register()  # o aparelho ficou livre
+        b.register(expires=0)
+    finally:
+        http("/api/config", ORIGINAL)
 
 
 @test
