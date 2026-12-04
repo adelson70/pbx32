@@ -1,0 +1,1044 @@
+// Sinalização SIP: registro, autenticação, transações e diálogos.
+#include <stdlib.h>
+#include <algorithm>
+#include <dirent.h>
+#include <sys/stat.h>
+#include "pbx.h"
+#ifdef ARDUINO
+#include <esp_attr.h>
+#else
+#define RTC_NOINIT_ATTR
+#endif
+
+static uint64_t cacheKey(const SipMsg &m) {  // FNV-1a
+  uint64_t h = 1469598103934665603ull;
+  for (const string &part : {m.branch(), m.isRequest ? m.method : string(), m.h("call-id"), m.h("cseq")})
+    for (char c : part + "|") h = (h ^ (uint8_t)c) * 1099511628211ull;
+  return h;
+}
+
+const char *reasonText(int code) {
+  switch (code) {
+    case 404: return "Not Found";
+    case 408: return "Request Timeout";
+    case 480: return "Temporarily Unavailable";
+    case 486: return "Busy Here";
+    case 487: return "Request Terminated";
+    case 488: return "Not Acceptable Here";
+    case 503: return "Service Unavailable";
+    case 603: return "Decline";
+  }
+  return "Error";
+}
+
+bool lowMemory() {
+  uint32_t h = plat_free_heap();
+  return h && h < MIN_HEAP;  // 0: plataforma sem limite (PC)
+}
+
+bool Pbx::begin(const string &root, const string &ip, uint16_t sipPort) {
+  root_ = root;
+  ip_ = ip;
+  sipPort_ = sipPort;
+  secret_ = randhex(32);
+  // restos do correio de voz (removido): libera a flash de placas já gravadas
+  for (const char *n : {"vmend", "vmfull", "vmleave", "vmmenu", "vmmsg", "vmnone"}) remove((root_ + "/p/" + n + ".ul").c_str());
+  if (DIR *d = opendir((root_ + "/vm").c_str())) {
+    while (dirent *e = readdir(d))
+      if (e->d_name[0] != '.') remove((root_ + "/vm/" + e->d_name).c_str());
+    closedir(d);
+    rmdir((root_ + "/vm").c_str());
+  }
+  reloadAudio();
+  FILE *f = fopen((root_ + "/config.txt").c_str(), "r");
+  if (!f) {
+    logf("config.txt não encontrado em %s", root_.c_str());
+    return false;
+  }
+  string text;
+  char buf[256];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+  fclose(f);
+  string err = cfg.parse(text);
+  if (!err.empty()) {
+    logf("config.txt inválido: %s", err.c_str());
+    return false;
+  }
+  sipFd_ = udpOpen(sipPort_);
+  if (sipFd_ < 0) {
+    logf("não abriu UDP %u", sipPort_);
+    return false;
+  }
+  nextFrame_ = plat_ms();
+  trunkCallId_ = randhex(24);
+  trunkTag_ = randhex(8);
+  trunkNext_ = plat_ms() + 1000;
+  logf("PBX em %s:%u, %u ramais", ip_.c_str(), sipPort_, (unsigned)cfg.exts.size());
+  return true;
+}
+
+string Pbx::applyConfig(const string &text) {
+  Config c;
+  string err = c.parse(text);
+  if (!err.empty()) return err;
+  string out = c.serialize();
+  if (out == cfg.serialize()) return "";  // nada mudou: não grava (gravar na flash engasga o áudio ~150 ms)
+  string tmp = root_ + "/config.tmp", dst = root_ + "/config.txt";
+  FILE *f = fopen(tmp.c_str(), "w");
+  if (!f) return "falha ao gravar";
+  bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+  ok = fclose(f) == 0 && ok;
+  if (!ok || rename(tmp.c_str(), dst.c_str())) return "falha ao gravar";
+  cfg = c;
+  // anúncio de URA apagada não fica ocupando a flash
+  if (DIR *d = opendir((root_ + "/p").c_str())) {
+    std::vector<string> gone;
+    while (dirent *e = readdir(d)) {
+      string f = e->d_name;
+      if (f.size() > 7 && f.compare(0, 4, "ivr_") == 0 && f.compare(f.size() - 3, 3, ".ul") == 0 &&
+          !cfg.ivr(f.substr(4, f.size() - 7)))
+        gone.push_back(root_ + "/p/" + f);
+    }
+    closedir(d);
+    for (auto &f : gone) remove(f.c_str());
+  }
+  refreshFs();
+  for (auto it = regs_.begin(); it != regs_.end();) {
+    if (!cfg.ext(it->first)) it = regs_.erase(it);
+    else ++it;
+  }
+  trunkUp_ = false;
+  trunkAddr_ = Addr();
+  trunkNext_ = plat_ms() + 100;
+  return "";
+}
+
+// ---------- montagem de mensagens ----------
+string Pbx::contact() const { return fmt("<sip:pbx@%s:%u>", ip_.c_str(), sipPort_); }
+string Pbx::via(const string &branch) const {
+  return fmt("SIP/2.0/UDP %s:%u;branch=%s;rport", ip_.c_str(), sipPort_, branch.c_str());
+}
+
+void Pbx::respond(const SipMsg &req, const Addr &to, int code, const char *reason, const string &toTag,
+                  const string &extra, const string &body, const char *ctype) {
+  string s = fmt("SIP/2.0 %d %s\r\n", code, reason);
+  bool first = true;
+  for (auto &v : req.all("via")) {
+    string x = v;
+    if (first) {
+      size_t p = x.find(";rport");
+      if (p != string::npos && (p + 6 >= x.size() || x[p + 6] == ';' || x[p + 6] == ','))
+        x.insert(p + 6, fmt("=%u;received=%s", to.port, to.ipStr().c_str()));
+      first = false;
+    }
+    s += "Via: " + x + "\r\n";
+  }
+  string toH = req.h("to");
+  if (code > 100 && headerParam(toH, "tag").empty()) toH += ";tag=" + (toTag.empty() ? randhex(10) : toTag);
+  s += "From: " + req.h("from") + "\r\nTo: " + toH + "\r\nCall-ID: " + req.h("call-id") + "\r\nCSeq: " + req.h("cseq") + "\r\n";
+  s += "Server: esp32-pbx\r\n" + extra;
+  if (!body.empty()) s += string("Content-Type: ") + ctype + "\r\n";
+  s += fmt("Content-Length: %u\r\n\r\n", (unsigned)body.size()) + body;
+  udpSend(sipFd_, s.data(), s.size(), to);
+  uint64_t key = cacheKey(req);
+  for (auto &c : cache_)
+    if (c.key == key) {
+      c.data.set(s);
+      return;
+    }
+  cache_.push_back({key, Blob(s), plat_ms()});
+  if (cache_.size() > 24) cache_.pop_front();
+}
+
+string Pbx::buildRequest(const string &method, const string &uri, const string &branch, const string &from,
+                         const string &to, const string &callId, int cseq, const string &extra, const string &body,
+                         const char *ctype) {
+  string s = method + " " + uri + " SIP/2.0\r\nVia: " + via(branch) + "\r\nMax-Forwards: 70\r\nFrom: " + from +
+             "\r\nTo: " + to + "\r\nCall-ID: " + callId + fmt("\r\nCSeq: %d ", cseq) + method + "\r\n";
+  s += "User-Agent: esp32-pbx\r\n" + extra;
+  if (!body.empty()) s += string("Content-Type: ") + ctype + "\r\n";
+  s += fmt("Content-Length: %u\r\n\r\n", (unsigned)body.size()) + body;
+  return s;
+}
+
+void Pbx::sendTx(const string &data, const Addr &to, const string &branch, const string &method, int legId) {
+  udpSend(sipFd_, data.data(), data.size(), to);
+  uint32_t now = plat_ms();
+  tx_.push_back({branch + "|" + method, Blob(data), to, now + 500, 500, now + 32000, legId, method == "INVITE", false,
+                 method == "REGISTER"});
+}
+
+bool Pbx::hasTx(const string &key) const {
+  for (auto &t : tx_)
+    if (t.key == key) return true;
+  return false;
+}
+
+void Pbx::stopTx(const string &key) {
+  for (size_t i = 0; i < tx_.size(); i++)
+    if (tx_[i].key == key) {
+      tx_.erase(tx_.begin() + i);
+      return;
+    }
+}
+
+string Pbx::inDialog(Leg &l, const string &method, const string &extra, const string &body, const char *ctype) {
+  string br = newBranch();
+  string req = buildRequest(method, l.remoteTarget, br, l.localHdr, l.remoteHdr, l.callId, ++l.cseq,
+                            "Contact: " + contact() + "\r\n" + extra, body, ctype);
+  sendTx(req, l.addr, br, method, l.id);
+  return br;
+}
+
+// 200 OK de INVITE/UPDATE, retransmitido até o ACK.
+void Pbx::sendOk(Leg &l, const SipMsg &req, const string &direction) {
+  bool d = l.told.valid();
+  string sdp = buildSdp(ip_, d ? l.told.port : l.port, l.codec, d ? l.toldDtmf : l.dtmfPt, direction.c_str(), l.ssrc,
+                        l.sdpVer++, cfg.ptime, d ? l.told.ipStr() : "");
+  respond(req, l.addr, 200, "OK", l.localTag,
+          "Contact: " + contact() + "\r\nAllow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO, UPDATE, MESSAGE\r\n", sdp);
+  if (req.method != "INVITE") return;
+  uint32_t now = plat_ms();
+  string key = fmt("ok|%d", l.id);
+  stopTx(key);
+  uint64_t ck = cacheKey(req);
+  for (auto &c : cache_)
+    if (c.key == ck) {
+      tx_.push_back({key, c.data, l.addr, now + 500, 500, now + 32000, l.id, false, true, false});
+      break;
+    }
+}
+
+void Pbx::txTick(uint32_t now) {
+  for (size_t i = 0; i < tx_.size();) {
+    Tx &t = tx_[i];
+    if ((int32_t)(now - t.expire) >= 0) {
+      Tx dead = std::move(t);
+      tx_.erase(tx_.begin() + i);
+      if (dead.reg) trunkUp_ = false, trunkAuthTried_ = false, trunkAuth_ = "";
+      Leg *l = leg(dead.leg);
+      if (!l) continue;
+      if (dead.ok2xx) {
+        logf("sem ACK de %s, encerrando", l->user.c_str());
+        hangup(*l);
+      } else if (dead.invite && (l->st == L_OUTGOING || l->st == L_CANCELLING)) {
+        Leg *o = leg(l->owner);
+        destroy(*l);
+        if (o) dialFailed(*o, 408);
+      } else if (l->st == L_UP && (dead.invite || dead.key.compare(dead.key.size() - 8, 8, "|OPTIONS") == 0)) {
+        logf("%s não responde, encerrando", l->user.c_str());
+        Leg *p = leg(l->peer);
+        destroy(*l);
+        if (p) hangup(*p);
+      }
+      continue;
+    }
+    if ((int32_t)(now - t.next) >= 0) {
+      string d = t.data.str();
+      udpSend(sipFd_, d.data(), d.size(), t.to);
+      t.interval *= 2;
+      if (!t.invite && t.interval > 4000) t.interval = 4000;
+      t.next = now + t.interval;
+    }
+    i++;
+  }
+}
+
+// ---------- autenticação digest ----------
+string Pbx::nonceFor(uint32_t window) {
+  return fmt("%08x", (unsigned)window) + md5hex(secret_ + fmt(":%u", (unsigned)window)).substr(0, 24);
+}
+
+void Pbx::challenge(const SipMsg &req, const Addr &from, bool proxy, bool stale) {
+  string h = string(proxy ? "Proxy-Authenticate" : "WWW-Authenticate") + ": Digest realm=\"" PBX_REALM "\", nonce=\"" +
+             nonceFor(plat_ms() / 60000) + "\", algorithm=MD5, qop=\"auth\"" + (stale ? ", stale=true" : "") + "\r\n";
+  respond(req, from, proxy ? 407 : 401, proxy ? "Proxy Authentication Required" : "Unauthorized", "", h);
+}
+
+bool Pbx::authenticate(const SipMsg &req, const Addr &from, const string &user, bool proxy) {
+  uint32_t now = plat_ms();
+  Fail &f = fails_[from.ip];
+  if (now - f.since > 60000) f.count = 0, f.since = now;
+  if (f.count >= 12) return false; // silêncio contra força bruta
+  string hv = req.h(proxy ? "proxy-authorization" : "authorization");
+  if (hv.empty()) {
+    challenge(req, from, proxy);
+    return false;
+  }
+  auto a = authParams(hv);
+  Extension *e = cfg.ext(user);
+  uint32_t win = strtoul(a["nonce"].substr(0, 8).c_str(), nullptr, 16), cur = now / 60000;
+  bool fresh = win <= cur && cur - win <= 5 && a["nonce"] == nonceFor(win);
+  if (e && a["username"] == user && a["realm"] == PBX_REALM) {
+    string good = digestResponse(user, PBX_REALM, e->pass, req.method, a["uri"], a["nonce"], a["qop"], a["nc"], a["cnonce"]);
+    if (good == a["response"]) {
+      if (fresh) {
+        f.count = 0;
+        return true;
+      }
+      challenge(req, from, proxy, true);
+      return false;
+    }
+  }
+  f.count++;
+  logf("autenticação recusada: %s de %s", user.c_str(), from.ipStr().c_str());
+  respond(req, from, 403, "Forbidden");
+  return false;
+}
+
+// ---------- entrada ----------
+void Pbx::onPacket(const char *data, size_t len, const Addr &from) {
+  SipMsg m;
+  if (!m.parse(data, len)) return; // inclui keep-alives CRLF
+  if (m.isRequest) onRequest(m, from);
+  else onResponse(m, from);
+}
+
+void Pbx::onRequest(SipMsg &m, const Addr &from) {
+  string callId = m.h("call-id");
+  if (m.method != "ACK") {
+    uint64_t key = cacheKey(m);
+    for (auto &c : cache_)
+      if (c.key == key) {
+        string d = c.data.str();
+        udpSend(sipFd_, d.data(), d.size(), from);
+        return;
+      }
+  }
+  string toTag = headerParam(m.h("to"), "tag"), fromTag = headerParam(m.h("from"), "tag");
+  Leg *l = nullptr;
+  for (Leg *x : legs_)
+    if (!x->dead && x->callId == callId && x->remoteTag == fromTag && (toTag.empty() || toTag == x->localTag)) l = x;
+  if (l && l->addr.ip != from.ip) {
+    if (m.method != "ACK") respond(m, from, 403, "Forbidden");
+    return;
+  }
+
+  if (m.method == "REGISTER") return onRegister(m, from);
+  if (m.method == "OPTIONS") {
+    respond(m, from, 200, "OK", "", "Allow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO, UPDATE, MESSAGE\r\n");
+    return;
+  }
+  if (m.method == "ACK") {
+    if (!l) return;
+    stopTx(fmt("ok|%d", l->id));
+    // re-INVITE sem oferta: a resposta SDP chega no ACK
+    Sdp s = parseSdp(m.body);
+    if (s.ok) {
+      l->rtp.ip = resolveHost(s.ip), l->rtp.port = s.port, l->codec = s.codec, l->held = s.hold;
+    }
+    return;
+  }
+  if (m.method == "CANCEL") {
+    if (!l || l->st != L_INCOMING) {
+      respond(m, from, 481, "Call Does Not Exist");
+      return;
+    }
+    respond(m, from, 200, "OK", l->localTag);
+    hangup(*l, 487);
+    return;
+  }
+  if (m.method == "INVITE") {
+    if (toTag.empty()) {
+      if (!l) onInvite(m, from);
+      return;
+    }
+    if (!l || l->st != L_UP) respond(m, from, 481, "Call Does Not Exist");
+    else onReInvite(*l, m);
+    return;
+  }
+  if (m.method == "MESSAGE") {
+    string u = userOf(uriOf(m.h("from")));
+    if (!authenticate(m, from, u, true)) return;
+    auto it = regs_.find(userOf(m.uri));
+    if (it == regs_.end()) {
+      respond(m, from, 480, "Temporarily Unavailable");
+      return;
+    }
+    string br = newBranch();
+    string ct = m.h("content-type").empty() ? "text/plain" : m.h("content-type");
+    string req = buildRequest("MESSAGE", it->second.contact, br, "<sip:" + u + "@" + ip_ + ">;tag=" + randhex(8),
+                              "<sip:" + it->first + "@" + ip_ + ">", randhex(24), 1, "", m.body, ct.c_str());
+    sendTx(req, it->second.addr, br, "MESSAGE", 0);
+    respond(m, from, 200, "OK");
+    return;
+  }
+  if (m.method == "NOTIFY") {
+    respond(m, from, 200, "OK");
+    return;
+  }
+  if (m.method == "SUBSCRIBE" || m.method == "PUBLISH") {
+    respond(m, from, 489, "Bad Event");
+    return;
+  }
+  if (!l) {
+    respond(m, from, 481, "Call Does Not Exist");
+    return;
+  }
+  if (m.method == "BYE") {
+    respond(m, from, 200, "OK", l->localTag);
+    Leg *p = leg(l->peer);
+    unbridge(*l);
+    if (l->st == L_INCOMING) respond(l->invite, l->addr, 487, "Request Terminated", l->localTag);
+    destroy(*l);
+    if (p) hangup(*p);
+  } else if (m.method == "INFO") {
+    respond(m, from, 200, "OK", l->localTag);
+    size_t p = m.body.find("Signal=");
+    if (p != string::npos) {
+      string v = trim(m.body.substr(p + 7, m.body.find('\n', p) - p - 7));
+      if (v.size() == 1) {
+        onDigit(*l, v[0]);
+        Leg *peer = leg(l->peer);
+        if (peer && peer->st == L_UP)
+          inDialog(*peer, "INFO", "", "Signal=" + v + "\r\nDuration=160\r\n", "application/dtmf-relay");
+      }
+    }
+  } else if (m.method == "UPDATE") {
+    onReInvite(*l, m);
+  } else if (m.method == "REFER") {
+    onRefer(*l, m);
+  } else
+    respond(m, from, 501, "Not Implemented", l->localTag);
+}
+
+void Pbx::onRegister(SipMsg &m, const Addr &from) {
+  string user = userOf(uriOf(m.h("to")));
+  if (!authenticate(m, from, user, false)) return;
+  string c = m.h("contact"), exp = m.h("expires");
+  string cexp = headerParam(c, "expires");
+  if (!cexp.empty()) exp = cexp;
+  long secs = exp.empty() ? 3600 : atol(exp.c_str());
+  string extra;
+  if (!c.empty()) {
+    if (secs <= 0) {
+      regs_.erase(user);
+      logf("ramal %s saiu", user.c_str());
+    } else if (c != "*") {
+      secs = secs < 60 ? 60 : secs > 3600 ? 3600 : secs;
+      bool isNew = !regs_.count(user) || !(regs_[user].addr == from);
+      Registration &r = regs_[user];
+      r.addr = from;
+      r.contact = uriOf(c);
+      r.expiresAt = plat_ms() + secs * 1000;
+      extra = "Contact: <" + r.contact + fmt(">;expires=%ld\r\n", secs) + fmt("Expires: %ld\r\n", secs);
+      if (isNew) logf("ramal %s registrado em %s:%u", user.c_str(), from.ipStr().c_str(), from.port);
+      respond(m, from, 200, "OK", "", extra);
+      return;
+    }
+  } else if (regs_.count(user)) {
+    extra = "Contact: <" + regs_[user].contact + ">\r\n";
+  }
+  respond(m, from, 200, "OK", "", extra);
+}
+
+void Pbx::onInvite(SipMsg &m, const Addr &from) {
+  bool fromTrunk = cfg.trunk.enabled() && trunkAddr_.valid() && from == trunkAddr_;
+  string user = userOf(uriOf(m.h("from")));
+  if (!fromTrunk && !authenticate(m, from, user, true)) return;
+  Sdp s = parseSdp(m.body);
+  if (!s.ok) {
+    respond(m, from, 488, "Not Acceptable Here");
+    return;
+  }
+  Leg *l = newLeg();
+  l->addr = from;
+  l->callId = m.h("call-id");
+  l->remoteTag = headerParam(m.h("from"), "tag");
+  l->localTag = randhex(10);
+  l->localHdr = m.h("to") + ";tag=" + l->localTag;
+  l->remoteHdr = m.h("from");
+  l->remoteTarget = m.h("contact").empty() ? uriOf(m.h("from")) : uriOf(m.h("contact"));
+  l->invite = m;
+  l->user = user.empty() ? "anonimo" : user;
+  l->trunk = fromTrunk;
+  l->rtp.ip = resolveHost(s.ip);
+  l->rtp.port = s.port;
+  l->codec = s.codec;
+  l->dtmfPt = s.dtmfPt;
+  l->held = s.hold;
+  l->cdr = true;
+  l->cdrStart = time(nullptr);
+  string num = userOf(m.uri);
+  if (fromTrunk) {
+    const InRoute *r = cfg.inRoute({userOf(uriOf(m.h("to"))), num}, user, time(nullptr));
+    num = r ? r->dest : "";
+  }
+  l->cdrTo = num;
+  if (lowMemory() || !openMedia(*l)) {
+    respond(m, from, 503, "Service Unavailable", l->localTag);
+    destroy(*l);
+    return;
+  }
+  respond(m, from, 100, "Trying");
+  logf("chamada %s -> %s", l->user.c_str(), num.c_str());
+  route(*l, num);
+}
+
+void Pbx::onReInvite(Leg &l, SipMsg &m) {
+  if (l.rePending) {  // os dois lados pediram ao mesmo tempo (RFC 3261 14.1)
+    respond(m, l.addr, 491, "Request Pending", l.localTag);
+    return;
+  }
+  string dir = "sendrecv";
+  Sdp s = parseSdp(m.body);
+  if (!m.body.empty()) {
+    if (!s.ok) {
+      respond(m, l.addr, 488, "Not Acceptable Here", l.localTag);
+      return;
+    }
+    l.rtp.ip = resolveHost(s.ip);
+    l.rtp.port = s.port;
+    l.codec = s.codec;
+    l.dtmfPt = s.dtmfPt;
+    l.held = s.hold;
+    if (s.hold) dir = m.body.find("a=inactive") != string::npos ? "inactive" : "recvonly";
+  }
+  l.lastRtp = plat_ms();
+  if (!m.h("contact").empty()) l.remoteTarget = uriOf(m.h("contact"));
+  // em mídia direta continua direto, salvo espera ou troca de codec: aí o áudio volta para o PBX
+  Leg *p = leg(l.peer);
+  if (l.told.valid() && (l.held || !p || p->codec != l.codec)) l.told = Addr();
+  if (m.method == "UPDATE" && m.body.empty()) respond(m, l.addr, 200, "OK", l.localTag, "Contact: " + contact() + "\r\n");
+  else sendOk(l, m, dir);
+}
+
+void Pbx::notifyRefer(Leg &l, const char *status, bool final) {
+  inDialog(l, "NOTIFY",
+           string("Event: refer\r\nSubscription-State: ") + (final ? "terminated;reason=noresource" : "active;expires=60") + "\r\n",
+           string("SIP/2.0 ") + status + "\r\n", "message/sipfrag;version=2.0");
+}
+
+// Transferência cega (Refer-To simples) e assistida (Refer-To com Replaces).
+void Pbx::onRefer(Leg &l, SipMsg &m) {
+  string rt = uriOf(m.h("refer-to"));
+  if (l.st != L_UP || l.trunk || rt.empty()) {
+    respond(m, l.addr, 403, "Forbidden", l.localTag);
+    return;
+  }
+  Leg *b = leg(l.peer);
+  size_t rp = rt.find("Replaces=");
+  Leg *consult = nullptr;
+  if (rp != string::npos) {
+    string v = rt.substr(rp + 9);
+    v = v.substr(0, v.find('&'));
+    string dec;
+    for (size_t i = 0; i < v.size(); i++) {
+      if (v[i] == '%' && i + 2 < v.size()) dec += (char)strtol(v.substr(i + 1, 2).c_str(), nullptr, 16), i += 2;
+      else dec += v[i];
+    }
+    string cid = dec.substr(0, dec.find(';'));
+    for (Leg *x : legs_)
+      // as duas pernas precisam ser do mesmo ramal que pede a transferência
+      if (!x->dead && x != &l && x->callId == cid && x->user == l.user) consult = x;
+  }
+  string target = userOf(rt);
+  if (!b || (rp != string::npos && !consult) || (rp == string::npos && !routable(*b, target))) {
+    respond(m, l.addr, 603, "Decline", l.localTag);
+    return;
+  }
+  respond(m, l.addr, 202, "Accepted", l.localTag);
+  notifyRefer(l, "100 Trying", false);
+  int lid = l.id, bid = b->id;
+  unbridge(l);
+
+  if (consult) {
+    Leg *c = leg(consult->peer);
+    if (c) {
+      unbridge(*consult);
+      bridge(*b, *c);
+    } else if (consult->dialing) {
+      // transferência antes de o terceiro atender
+      for (Leg *x : legs_)
+        if (!x->dead && x->owner == consult->id) x->owner = bid;
+      b->dialing = true;
+      b->target = consult->target;
+      b->ringDeadline = consult->ringDeadline;
+      b->mode = M_RINGBACK;
+      b->app = APP_NONE;
+      consult->dialing = false;
+    } else
+      route(*b, consult->cdrTo);
+    consult->reapAt = plat_ms() + 3000;
+    consult->mode = M_NONE;
+    consult->app = APP_NONE;
+  } else {
+    b->depth = 0;
+    route(*b, target);
+  }
+  Leg *a = leg(lid);
+  if (a) {
+    notifyRefer(*a, "200 OK", true);
+    a->reapAt = plat_ms() + 5000; // se o telefone não mandar BYE
+  }
+  logf("transferência feita pelo ramal %s", l.user.c_str());
+}
+
+// ---------- respostas ----------
+string Pbx::authHeader(const SipMsg &resp, const string &method, const string &uri) {
+  bool proxy = resp.status == 407;
+  auto a = authParams(resp.h(proxy ? "proxy-authenticate" : "www-authenticate"));
+  if (a["nonce"].empty()) return "";
+  string qop = a["qop"].find("auth") != string::npos ? "auth" : "", cn = randhex(16), nc = "00000001";
+  string r = digestResponse(cfg.trunk.user, a["realm"], cfg.trunk.pass, method, uri, a["nonce"], qop, nc, cn);
+  string h = string(proxy ? "Proxy-Authorization" : "Authorization") + ": Digest username=\"" + cfg.trunk.user +
+             "\", realm=\"" + a["realm"] + "\", nonce=\"" + a["nonce"] + "\", uri=\"" + uri + "\", response=\"" + r +
+             "\", algorithm=MD5";
+  if (!qop.empty()) h += ", qop=auth, nc=" + nc + ", cnonce=\"" + cn + "\"";
+  if (!a["opaque"].empty()) h += ", opaque=\"" + a["opaque"] + "\"";
+  return h + "\r\n";
+}
+
+void Pbx::trunkRegister() {
+  trunkNext_ = plat_ms() + 30000;
+  if (!cfg.trunk.enabled() || cfg.trunk.user.empty()) return;
+  if (!trunkAddr_.valid()) {
+    trunkAddr_.ip = resolveHost(cfg.trunk.host);
+    trunkAddr_.port = cfg.trunk.port;
+    if (!trunkAddr_.ip) return;
+  }
+  string br = newBranch(), uri = "sip:" + cfg.trunk.host + fmt(":%d", cfg.trunk.port);
+  string aor = "<sip:" + cfg.trunk.user + "@" + cfg.trunk.host + ">";
+  string req = buildRequest("REGISTER", uri, br, aor + ";tag=" + trunkTag_, aor, trunkCallId_, ++trunkCseq_,
+                            "Contact: <sip:" + cfg.trunk.user + fmt("@%s:%u>\r\nExpires: 300\r\n", ip_.c_str(), sipPort_) +
+                                trunkAuth_,
+                            "", "");
+  sendTx(req, trunkAddr_, br, "REGISTER", 0);
+}
+
+void Pbx::onTrunkResponse(SipMsg &m) {
+  if (m.status < 200) return;
+  if (m.status < 300) {
+    if (!trunkUp_) logf("tronco registrado");
+    trunkUp_ = true;
+    trunkAuthTried_ = false;
+    trunkAuth_ = "";
+    trunkNext_ = plat_ms() + 150000;
+  } else if ((m.status == 401 || m.status == 407) && !trunkAuthTried_) {
+    trunkAuthTried_ = true;
+    trunkAuth_ = authHeader(m, "REGISTER", "sip:" + cfg.trunk.host + fmt(":%d", cfg.trunk.port));
+    trunkRegister();
+  } else {
+    logf("registro do tronco falhou: %d", m.status);
+    trunkUp_ = false;
+    trunkAuthTried_ = false;
+    trunkAuth_ = "";
+  }
+}
+
+void Pbx::sendAck(Leg &l, const SipMsg &resp, bool success) {
+  string br = success ? newBranch() : l.branch;
+  string req = buildRequest("ACK", success ? l.remoteTarget : l.inviteUri, br, l.localHdr, resp.h("to"), l.callId, resp.cseq(),
+                            "", "", "");
+  udpSend(sipFd_, req.data(), req.size(), l.addr);
+}
+
+void Pbx::onResponse(SipMsg &m, const Addr &from) {
+  string method = m.cseqMethod(), key = m.branch() + "|" + method;
+  bool mine = false;
+  for (auto &t : tx_)
+    if (t.key == key && t.to.ip == from.ip) mine = true;
+  if (method == "REGISTER") {
+    if (!mine) return;
+    if (m.status >= 200) stopTx(key);
+    onTrunkResponse(m);
+    return;
+  }
+  if (method != "INVITE") {
+    if (mine && m.status >= 200) stopTx(key);
+    if (mine && method == "OPTIONS" && m.status == 481)  // o telefone já não conhece a chamada
+      for (Leg *x : legs_)
+        if (!x->dead && x->callId == m.h("call-id") && x->localTag == headerParam(m.h("from"), "tag")) {
+          Leg *p = leg(x->peer);
+          destroy(*x);
+          if (p) hangup(*p);
+        }
+    return;
+  }
+  if (mine) stopTx(key);
+  Leg *l = nullptr;
+  for (Leg *x : legs_)
+    if (!x->dead && x->callId == m.h("call-id") && x->localTag == headerParam(m.h("from"), "tag")) l = x;
+  if (!l || l->addr.ip != from.ip) return;
+  if (!l->reBranch.empty() && m.branch() == l->reBranch) return onReinviteResponse(*l, m);
+  if (m.branch() != l->branch) return;
+
+  if (m.status < 200) {
+    l->gotProvisional = true;
+    if (l->st == L_CANCELLING) {
+      string req = buildRequest("CANCEL", l->inviteUri, l->branch, l->localHdr, l->remoteHdr, l->callId, l->cseq, "", "", "");
+      sendTx(req, l->addr, l->branch, "CANCEL", l->id);
+      return;
+    }
+    Leg *o = leg(l->owner);
+    if (o && m.status >= 180 && o->st == L_INCOMING && !o->sentRinging) {
+      o->sentRinging = true;
+      respond(o->invite, o->addr, 180, "Ringing", o->localTag, "Contact: " + contact() + "\r\n");
+    }
+    return;
+  }
+  if (m.status < 300) {
+    if (l->st == L_UP) { // 200 retransmitido
+      sendAck(*l, m, true);
+      return;
+    }
+    childAnswered(*l, m);
+    return;
+  }
+  // falha
+  if (l->st == L_UP) return;
+  sendAck(*l, m, false);
+  if (l->st == L_OUTGOING && l->trunk && (m.status == 401 || m.status == 407) && !l->authTried) {
+    l->authTried = true;
+    string h = authHeader(m, "INVITE", l->inviteUri);
+    if (!h.empty()) {
+      l->cseq++;
+      sendInvite(*l, h);
+      return;
+    }
+  }
+  bool cancelled = l->st == L_CANCELLING;
+  Leg *o = leg(l->owner);
+  destroy(*l);
+  if (o && !cancelled) dialFailed(*o, m.status);
+}
+
+// ---------- mídia direta ----------
+// Com os dois telefones na rede local e o mesmo codec, cada um recebe por re-INVITE o endereço
+// de áudio do outro: o rádio da placa deixa de carregar o RTP. Qualquer recurso que precise do
+// áudio (espera com música, transferência, estacionamento, conferência) faz o áudio voltar ao PBX.
+void Pbx::directTick(uint32_t now) {
+  // no máximo 2 re-INVITEs por volta (8/s): a fila UDP do lwIP guarda só 6 pacotes e uma rajada
+  // de respostas derrubaria outras mensagens SIP
+  int budget = 2;
+  for (size_t i = 0; i < legs_.size() && budget > 0; i++) {
+    Leg &l = *legs_[i];
+    if (l.dead || l.st != L_UP || l.trunk) continue;
+    if (l.rePending) {
+      if ((int32_t)(now - l.reAt) > 35000) {  // sem resposta final
+        logf("%s não respondeu ao re-INVITE, encerrando", l.user.c_str());
+        Leg *p = leg(l.peer);
+        hangup(l);
+        if (p) hangup(*p);
+      }
+      continue;
+    }
+    if ((int32_t)(now - l.reRetry) < 0 || hasTx(fmt("ok|%d", l.id))) continue;
+    Leg *p = leg(l.peer);
+    Addr want;
+    int dtmf = l.dtmfPt;
+    if (cfg.directMedia && p && p->peer == l.id && p->st == L_UP && !p->trunk && !l.noDirect && !p->noDirect && !l.held &&
+        !p->held && p->codec == l.codec && p->rtp.valid() && now - l.bridgedAt > 1000 && !hasTx(fmt("ok|%d", p->id)))
+      // Mesmo payload de DTMF nas duas ofertas: cada telefone responde com o número que recebeu e passa a
+      // enviar e receber nele. Números diferentes (ex.: 101 e 121) faziam os eventos RFC 2833 serem descartados.
+      want = p->rtp, dtmf = (l.dtmfPt < 0 || p->dtmfPt < 0) ? -1 : (l.dtmfPt < p->dtmfPt ? l.dtmfPt : p->dtmfPt);
+    if (want == l.told && (!want.valid() || dtmf == l.toldDtmf)) {
+      // direto: prova de vida a cada 60 s (não chega RTP para medir)
+      if (l.told.valid() && now - l.lastRtp > 60000) {
+        l.lastRtp = now;
+        inDialog(l, "OPTIONS");
+        budget--;
+      }
+      continue;
+    }
+    sendReinvite(l, want, dtmf);
+    budget--;
+  }
+}
+
+void Pbx::sendReinvite(Leg &l, const Addr &to, int dtmfPt) {
+  bool d = to.valid();
+  string sdp = buildSdp(ip_, d ? to.port : l.port, l.codec, dtmfPt, "sendrecv", l.ssrc, l.sdpVer++, cfg.ptime,
+                        d ? to.ipStr() : "");
+  l.reTarget = to;
+  l.toldDtmf = dtmfPt;
+  l.rePending = true;
+  l.reAt = plat_ms();
+  // Quem está do outro lado agora: depois de uma transferência o telefone atualiza o nome na tela.
+  Leg *p = leg(l.peer);
+  string pai = p && !p->dead ? "P-Asserted-Identity: " + identity(p->user) + "\r\n" : "";
+  l.reBranch = inDialog(l, "INVITE", pai, sdp);
+}
+
+string Pbx::identity(const string &user) {
+  string name, safe, num;
+  if (Extension *e = cfg.ext(user)) name = e->name;
+  for (char ch : name)
+    if (ch != '"' && ch != '\\' && (unsigned char)ch >= 32) safe += ch;
+  for (char ch : user)
+    if (isalnum((unsigned char)ch) || ch == '+') num += ch;
+  return (safe.empty() ? "" : "\"" + safe + "\" ") + "<sip:" + num + "@" + ip_ + ">";
+}
+
+void Pbx::onReinviteResponse(Leg &l, SipMsg &m) {
+  if (m.status < 200) return;
+  uint32_t now = plat_ms();
+  if (m.status < 300) {
+    sendAck(l, m, true);
+    if (!l.rePending) return;  // 200 repetido
+    l.rePending = false;
+    l.reFails = 0;
+    l.told = l.reTarget;
+    l.lastRtp = now;
+    if (!m.h("contact").empty()) l.remoteTarget = uriOf(m.h("contact"));
+    Sdp s = parseSdp(m.body);
+    if (s.ok) l.rtp.ip = resolveHost(s.ip), l.rtp.port = s.port;
+    return;
+  }
+  string ack = buildRequest("ACK", l.remoteTarget, l.reBranch, l.localHdr, m.h("to"), l.callId, m.cseq(), "", "", "");
+  udpSend(sipFd_, ack.data(), ack.size(), l.addr);
+  if (!l.rePending) return;
+  l.rePending = false;
+  if (m.status == 491) {
+    l.reRetry = now + 1000 + plat_random() % 2000;
+  } else if (m.status == 481 || m.status == 408) {
+    Leg *p = leg(l.peer);
+    destroy(l);
+    if (p) hangup(*p);
+  } else if (l.reTarget.valid()) {
+    l.noDirect = true;  // o telefone não aceita: segue pelo PBX
+    logf("ramal %s recusou mídia direta (%d)", l.user.c_str(), m.status);
+  } else if (++l.reFails >= 3) {
+    Leg *p = leg(l.peer);
+    hangup(l);
+    if (p) hangup(*p);
+  } else {
+    l.reRetry = now + 2000;
+  }
+}
+
+void Pbx::sendInvite(Leg &l, const string &auth) {
+  l.branch = newBranch();
+  string sdp = buildSdp(ip_, l.port, -1, 101, "sendrecv", l.ssrc, l.sdpVer++, cfg.ptime);
+  string req = buildRequest("INVITE", l.inviteUri, l.branch, l.localHdr, l.remoteHdr, l.callId, l.cseq,
+                            "Contact: " + contact() + "\r\nAllow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO\r\n" + auth, sdp,
+                            "application/sdp");
+  sendTx(req, l.addr, l.branch, "INVITE", l.id);
+}
+
+// ---------- laço ----------
+void Pbx::addFds(fd_set &set, int &maxfd) {
+  FD_SET(sipFd_, &set);
+  if (sipFd_ > maxfd) maxfd = sipFd_;
+}
+
+void Pbx::handleFds(const fd_set &set) {
+  if (!FD_ISSET(sipFd_, &set)) return;
+  static RTC_NOINIT_ATTR char buf[4600];
+  Addr from;
+  for (int k = 0; k < 16; k++) {
+    int n = udpRecv(sipFd_, buf, sizeof buf, from);
+    if (n <= 0) break;
+    onPacket(buf, n, from);
+    syncRtp();
+  }
+}
+
+void Pbx::addLoad(uint32_t busyUs, uint32_t totalUs) {
+  busyUs_ += busyUs;
+  totalUs_ += totalUs;
+  if (totalUs_ >= 1000000) {
+    load_ = (uint64_t)busyUs_ * 100 / totalUs_;
+    busyUs_ = totalUs_ = 0;
+  }
+}
+
+void Pbx::closeAudio() {
+  if (mohFile_) fclose(mohFile_);
+  mohFile_ = nullptr;
+}
+
+void Pbx::reloadAudio() {
+  closeAudio();
+  refreshFs();
+  mohFile_ = fopen((root_ + "/p/moh.ul").c_str(), "rb");
+  mohLen_ = 0;
+  if (mohFile_) {
+    fseek(mohFile_, 0, SEEK_END);
+    mohLen_ = ftell(mohFile_);
+  }
+}
+
+uint32_t Pbx::msUntilTick() const {
+  int32_t d = (int32_t)(nextFrame_ - plat_ms());
+  return d < 0 ? 0 : d > 20 ? 20 : d;
+}
+
+void Pbx::tick() {
+  uint32_t now = plat_ms();
+  int guard = 0;
+  while (!cache_.empty() && (int32_t)(now - cache_.front().at) > 32000) cache_.pop_front();
+  syncRtp();
+  while ((int32_t)(now - nextFrame_) >= 0 && guard++ < 5) {
+    mediaTick();
+    nextFrame_ += 20;
+  }
+  if ((int32_t)(now - nextFrame_) > 200) nextFrame_ = now;
+  txTick(now);
+  if ((int32_t)(now - nextQueue_) >= 0) {
+    nextQueue_ = now + 250;
+    queueTick(now);
+    directTick(now);
+  }
+
+  for (size_t i = 0; i < legs_.size(); i++) {
+    Leg &l = *legs_[i];
+    if (l.dead) continue;
+    if (l.st == L_CANCELLING) {
+      if ((int32_t)(now - l.ringDeadline) >= 0) destroy(l);
+      continue;
+    }
+    if (l.reapAt && (int32_t)(now - l.reapAt) >= 0) {
+      l.reapAt = 0;
+      hangup(l);
+      continue;
+    }
+    if (l.dialing && (int32_t)(now - l.ringDeadline) >= 0) {
+      cancelChildren(l);
+      dialFailed(l, 408);
+      continue;
+    }
+    if (l.appDeadline && (int32_t)(now - l.appDeadline) >= 0) {
+      l.appDeadline = 0;
+      if (l.app == APP_IVR) {
+        string d = l.digits;
+        l.digits = "";
+        if (Ivr *v = cfg.ivr(l.ivr)) {
+          for (auto &o : v->options)
+            if (d.size() == 1 && d[0] == o.first) d = o.second;
+          if (d.empty() || !routable(l, d)) d = v->timeoutDest;
+        }
+        l.depth = 0;
+        if (!d.empty() && routable(l, d)) route(l, d);
+        else hangup(l);
+      } else {
+        hangup(l); // estacionamento sem retirada
+      }
+      continue;
+    }
+    if (l.st == L_UP && !l.held && !l.told.valid() && (int32_t)(now - l.lastRtp) > 120000) {
+      logf("sem áudio de %s há 120 s, encerrando", l.user.c_str());
+      hangup(l);
+    }
+  }
+  for (size_t i = 0; i < legs_.size();) {
+    if (legs_[i]->dead) {
+      delete legs_[i];
+      legs_.erase(legs_.begin() + i);
+    } else
+      i++;
+  }
+  for (auto it = regs_.begin(); it != regs_.end();) {
+    if ((int32_t)(now - it->second.expiresAt) >= 0) it = regs_.erase(it);
+    else ++it;
+  }
+  if (fails_.size() > 32) fails_.clear();
+  if (cfg.trunk.enabled()) {
+    if (!trunkAddr_.valid() && cfg.trunk.user.empty()) {
+      trunkAddr_.ip = resolveHost(cfg.trunk.host);
+      trunkAddr_.port = cfg.trunk.port;
+    }
+    if ((int32_t)(now - trunkNext_) >= 0) trunkRegister();
+  }
+  syncRtp();
+}
+
+// ---------- administração ----------
+int Pbx::relayedLegs() const {
+  int n = 0;
+  for (Leg *l : legs_) n += !l->dead && l->slot >= 0 && l->st == L_UP && !l->told.valid();
+  return n;
+}
+
+bool Pbx::hangupById(int id) {
+  Leg *l = leg(id);
+  if (!l) return false;
+  Leg *p = leg(l->peer);
+  unbridge(*l);
+  hangup(*l);
+  if (p) hangup(*p);
+  return true;
+}
+
+void Pbx::statusJson(Chunks &s) {
+  uint32_t now = plat_ms();
+  int media = 0;
+  for (RtpPort &p : rtpPorts) media += p.used;
+  s += string("{\"reset\":\"") + plat_reset_reason() + "\",";
+  s += fmt("\"txErr\":%u,\"queueDrops\":%u,\"stackFree\":%u,", (unsigned)rtpTxErrors, (unsigned)rtpQueueDrops, (unsigned)plat_stack_free()) +
+             fmt("\"uptime\":%u,\"heap\":%u,\"fsFree\":%u,\"load\":%u,\"media\":%d,\"maxMedia\":%d,\"ip\":", (unsigned)(now / 1000),
+                 (unsigned)plat_free_heap(), (unsigned)fsFree_, (unsigned)load_, media, MAX_MEDIA) +
+             jsonStr(ip_) +
+             fmt(",\"now\":%lld,\"tz\":%d", (long long)time(nullptr), cfg.tz) +
+             fmt(",\"trunk\":\"%s\",\"extensions\":[", !cfg.trunk.enabled() ? "off" : cfg.trunk.user.empty() ? "ip" : trunkUp_ ? "up" : "down");
+  static const char *st[] = {"chamando", "tocando", "ativa", "cancelando"};
+  bool first = true;
+  for (auto &e : cfg.exts) {
+    auto it = regs_.find(e.num);
+    // com mais de uma perna, vale a mais urgente: tocando > chamando > em chamada
+    int call = 0;
+    for (Leg *l : legs_) {
+      if (l->dead || l->trunk || l->user != e.num || l->st == L_CANCELLING) continue;
+      call = std::max(call, l->st == L_OUTGOING ? 3 : l->st == L_INCOMING || l->dialing ? 2 : 1);
+    }
+    static const char *callName[] = {"", "em chamada", "chamando", "tocando"};
+    s += first ? "" : ",";
+    s += string("{\"num\":") + jsonStr(e.num) + ",\"name\":" + jsonStr(e.name) +
+         ",\"online\":" + (it != regs_.end() ? "true" : "false") + ",\"call\":\"" + callName[call] + "\"" +
+         ",\"from\":" + jsonStr(it != regs_.end() ? it->second.addr.ipStr() : "") + fmt(",\"dnd\":%s", e.dnd ? "true" : "false") +
+         ",\"fwd\":" + jsonStr(e.fwdAlways) + "}";
+    first = false;
+  }
+  s += "],\"queues\":[";
+  first = true;
+  for (auto &q : cfg.queues) {
+    QueueStats &qs = qstats_[q.num];
+    int free = 0;
+    for (auto &m : q.members) free += regs_.count(m) && !extBusy(m);
+    s += first ? "" : ",";
+    s += string("{\"num\":") + jsonStr(q.num) + ",\"name\":" + jsonStr(q.name) +
+         fmt(",\"free\":%d,\"answered\":%u,\"abandoned\":%u,\"overflow\":%u,\"waiting\":[", free, (unsigned)qs.answered,
+             (unsigned)qs.abandoned, (unsigned)qs.overflow);
+    bool f2 = true;
+    for (Leg *l : legs_)
+      if (!l->dead && l->queue == q.num) {
+        s += f2 ? "" : ",";
+        s += string("{\"from\":") + jsonStr(l->user) + fmt(",\"seconds\":%u}", (unsigned)((now - l->queuedAt) / 1000));
+        f2 = false;
+      }
+    s += "]}";
+    first = false;
+  }
+  s += "],\"calls\":[";
+  first = true;
+  for (Leg *l : legs_) {
+    if (l->dead || l->st == L_CANCELLING) continue;
+    Leg *p = leg(l->peer);
+    uint32_t rx = 0, tx = 0, lost = 0, jit = 0;
+    if (l->slot >= 0) {
+      RtpPort &r = rtpPorts[l->slot];
+      rx = r.rx, tx = r.tx, lost = r.lost, jit = r.jitter16 / 16 / 8;
+    }
+    const char *app = !l->queue.empty() ? "fila" : l->room ? "conferência" : l->parkSlot ? "estacionada"
+                      : l->app == APP_IVR ? "URA" : l->mode == M_ECHO ? "eco" : "";
+    // pernas da mesma chamada têm o mesmo "pair": o id de quem a originou
+    int pair = l->owner && leg(l->owner) ? l->owner : p && !l->cdr && (p->cdr || p->id < l->id) ? p->id : l->id;
+    s += first ? "" : ",";
+    s += fmt("{\"id\":%d,\"pair\":%d,\"user\":", l->id, pair) + jsonStr(l->user) + ",\"state\":\"" + st[l->st] +
+         "\",\"peer\":" + jsonStr(p ? p->user : l->dialing ? l->target : l->cdr ? l->cdrTo : "") + ",\"app\":\"" + app + "\"" +
+         fmt(",\"seconds\":%u,\"hold\":%s,\"direct\":%s,\"codec\":\"%s\",\"rx\":%u,\"tx\":%u,\"lost\":%u,\"jitter\":%u}",
+             (unsigned)(l->answeredAt ? (now - l->answeredAt) / 1000 : 0), l->held ? "true" : "false", l->told.valid() ? "true" : "false",
+             l->codec == 8 ? "PCMA" : "PCMU", (unsigned)rx, (unsigned)tx, (unsigned)lost, (unsigned)jit);
+    first = false;
+  }
+  s += "],\"cdr\":[";
+  first = true;
+  for (auto it = cdr_.rbegin(); it != cdr_.rend(); ++it) {
+    s += first ? "" : ",";
+    s += fmt("{\"start\":%lld,\"from\":", (long long)it->start) + jsonStr(it->from) +
+         ",\"to\":" + jsonStr(it->to) + fmt(",\"seconds\":%u,\"answered\":%s}", (unsigned)it->seconds, it->answered ? "true" : "false");
+    first = false;
+  }
+  s += "]}";
+}

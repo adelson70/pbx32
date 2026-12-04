@@ -1,0 +1,350 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>PBX32</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--sf:#fff;--l:#d8dde3;--l2:#eef0f3;--tx:#1f2328;--mu:#636c76;--a:#0969da;--ok:#1a7f37;--wa:#9a6700;--ba:#cf222e}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1116;--sf:#161a20;--l:#30363d;--l2:#1d2229;--tx:#e6edf3;--mu:#8d96a0;--a:#4493f8;--ok:#3fb950;--wa:#d29922;--ba:#f85149}}
+*{box-sizing:border-box}body{margin:0;display:grid;grid-template-columns:212px 1fr;min-height:100vh;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--tx);font-variant-numeric:tabular-nums}
+aside{background:var(--l2);border-right:1px solid var(--l);padding:14px 0;position:sticky;top:0;height:100vh;overflow:auto}
+aside b{display:block;padding:0 16px;font-size:17px}aside small{display:block;padding:0 16px 6px;color:var(--mu);font-size:13px}
+aside h6{margin:16px 16px 4px;font-size:12px;font-weight:600;color:var(--mu);text-transform:uppercase;letter-spacing:.5px}
+aside button{display:flex;align-items:center;gap:9px;width:100%;border:0;border-left:3px solid transparent;border-radius:0;padding:8px 13px;text-align:left;background:none}
+aside button:hover{background:color-mix(in srgb,var(--tx) 6%,transparent)}aside .on,aside .on:hover{border-left-color:var(--a);background:var(--sf);color:var(--a);font-weight:600}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;opacity:.85}
+main{min-width:0}#top{display:flex;flex-wrap:wrap;gap:6px 20px;padding:7px 24px;border-bottom:1px solid var(--l);background:var(--sf);font-size:14px;color:var(--mu)}#top b{color:var(--tx);font-weight:600}
+#page{padding:18px 24px 40px}h1{font-size:23px;margin:0}#sub{color:var(--mu);margin:2px 0 14px}
+h2{display:flex;align-items:baseline;gap:8px;font-size:16px;margin:26px 0 10px}h2 span{font-weight:400;color:var(--mu);font-size:14px}
+.scroll{overflow-x:auto;background:var(--sf);border:1px solid var(--l);border-radius:4px}.empty{border:1px dashed var(--l);border-radius:4px;padding:14px;color:var(--mu);text-align:center}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--l2);padding:8px 10px;text-align:left;white-space:nowrap}tr:last-child td{border:0}
+th{background:var(--l2);border-bottom:1px solid var(--l);font-size:13.5px;font-weight:600;color:var(--mu)}
+input,select,button{font:inherit;color:inherit;background:var(--sf);border:1px solid var(--l);border-radius:5px;padding:6px 9px}
+input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--a) 30%,transparent);border-color:var(--a)}button{cursor:pointer}button:hover{background:var(--l2)}
+button.pri{background:var(--a);border-color:var(--a);color:#fff;font-weight:600;padding:5px 16px}button.pri:hover{filter:brightness(1.08)}
+button.del{border-color:transparent;background:none;color:var(--ba)}button.del:hover{background:color-mix(in srgb,var(--ba) 10%,transparent)}
+button.mv{border:0;background:none;padding:2px 5px;color:var(--mu)}input[type=checkbox]{accent-color:var(--a)}.mono,code{font-family:ui-monospace,Menlo,monospace;font-size:14px}
+code{background:var(--l2);border:1px solid var(--l);border-radius:3px;padding:0 4px}
+.bar{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap;align-items:center}.ok{color:var(--ok)}.warn{color:var(--wa)}.bad{color:var(--ba)}.mut{color:var(--mu)}
+.st{display:inline-flex;align-items:center;gap:6px}.st:before{content:'';width:8px;height:8px;border-radius:50%;background:var(--c,var(--mu))}
+.s-ok{--c:var(--ok)}.s-wa{--c:var(--wa)}.s-ba{--c:var(--ba)}.s-mu{--c:var(--l)}.s-a{--c:var(--a)}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);background:var(--sf);border:1px solid var(--l);border-radius:4px}
+.stats>div{padding:12px 16px;border-left:1px solid var(--l2);font-size:13.5px;color:var(--mu)}.stats>div:first-child{border:0}.stats b{display:block;font-size:24px;color:var(--tx);font-weight:600}
+.m{height:4px;background:var(--l2);border-radius:2px;margin-top:6px;overflow:hidden}.m i{display:block;height:100%;background:var(--c,var(--a))}
+.blf{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}.blf div{background:var(--sf);border:1px solid var(--l);border-top:3px solid var(--c,var(--l));border-radius:4px;padding:7px 10px;min-width:0}
+.blf b{font-size:19px}.blf small{display:block;color:var(--mu);font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.blf .vago{background:none;border-style:dashed;color:var(--mu)}
+.alert{padding:8px 12px;margin-bottom:12px;border:1px solid var(--ba);border-radius:4px;background:color-mix(in srgb,var(--ba) 8%,transparent)}
+.days{display:flex;gap:2px}.days button{padding:3px 0;width:28px;font-size:13px}.days .on{background:var(--a);border-color:var(--a);color:#fff}
+.test{display:grid;grid-template-columns:1fr 1fr;gap:12px}.test>div{background:var(--sf);border:1px solid var(--l);border-radius:4px;padding:10px 14px}.test p{margin:8px 0 0;font-weight:600}
+.exts{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+.ext{background:var(--sf);border:1px solid var(--l);border-top:3px solid var(--c,var(--l));border-radius:6px;padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.ext.vago{border-style:dashed;background:none;align-items:center;justify-content:center;gap:10px;color:var(--mu);min-height:150px}
+.ext header{display:flex;align-items:center;gap:10px}.ext header input{font-size:22px;font-weight:700;width:5.2ch;padding:2px 6px}.ext header .name{flex:1;font-size:17px;font-weight:600;min-width:0}
+.ext label{display:flex;flex-direction:column;gap:4px;color:var(--mu);font-size:13.5px}.ext label.row{flex-direction:row;align-items:center;justify-content:space-between;color:var(--tx);font-size:15px}
+.pw{display:flex;gap:4px}.pw input{flex:1;min-width:0}.ext footer{display:flex;gap:8px;align-items:center;border-top:1px solid var(--l2);padding-top:12px;margin-top:4px}.ext footer .del{margin-left:auto}
+.fw{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}.fw input{width:100%}.fw small{display:block;font-size:12.5px;color:var(--mu)}
+input.sw{appearance:none;width:40px;height:22px;border-radius:11px;background:var(--l);position:relative;cursor:pointer;margin:0;padding:0;border:0;transition:.15s}
+input.sw:before{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}input.sw:checked{background:var(--ba)}input.sw:checked:before{left:21px}
+.info{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center;background:var(--sf);border:1px solid var(--l);border-radius:6px;padding:12px 16px;margin-bottom:16px}
+#modal{position:fixed;inset:0;background:#000a;display:grid;place-items:center;z-index:9;padding:16px}#modal>div{background:var(--sf);border-radius:8px;padding:22px 26px;max-width:460px;width:100%}
+#modal h3{margin:0 0 4px;font-size:19px}#modal ol{padding-left:20px;margin:12px 0}#modal li{margin:4px 0}svg.qr{display:block;width:100%;max-width:300px;height:auto;margin:12px auto;fill:#000;stroke:none;opacity:1;background:#fff;border-radius:4px}
+@media(max-width:760px){body{display:block}aside{position:static;height:auto;display:flex;flex-wrap:wrap;padding:8px}aside h6,aside small{display:none}aside b{width:100%;padding:0 6px 6px}
+ aside button{width:auto;border:0;border-radius:4px}#page,#top{padding-left:12px;padding-right:12px}.stats,.blf{grid-template-columns:repeat(2,1fr)}.exts{grid-template-columns:1fr}.test{grid-template-columns:1fr}}
+</style>
+<aside id="nav"></aside>
+<main><div id="top"></div><div id="page"><h1 id="title"></h1><p id="sub"></p><div id="main"></div></div></main>
+<script>
+"use strict";
+const MENU=[['Monitor',['Painel','Histórico']],['Chamadas',['Ramais','Grupos','Filas','URA','Rotas']],['Sistema',['Áudios','Geral']]];
+const ICON={Painel:'M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z','Histórico':'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
+ Ramais:'M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.5 3a2 2 0 0 1-.6 1.8L7.6 9.9a16 16 0 0 0 6.5 6.5l1.4-1.4a2 2 0 0 1 1.8-.6l3 .5a2 2 0 0 1 1.7 2z',
+ Grupos:'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
+ Filas:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',URA:'M6 4h.01M12 4h.01M18 4h.01M6 10h.01M12 10h.01M18 10h.01M6 16h.01M12 16h.01M18 16h.01M12 22h.01',
+ Rotas:'M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5','Áudios':'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+ Geral:'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6'};
+const SUB={Painel:'Estado dos ramais e chamadas em tempo real.',Histórico:'Últimas 40 chamadas; a lista zera quando a placa reinicia.',
+ Ramais:'Até 10 telefones. Cada um entra com o número do ramal e a senha.',Grupos:'Um número que toca vários ramais.',
+ Filas:'Quem liga espera com música até um atendente ficar livre.',URA:'Menu de atendimento: quem liga digita uma opção.',
+ Rotas:'Plano de discagem: o que sai pela operadora e para onde vai o que chega dela.',Áudios:'Música de espera e anúncios.',Geral:'Toque, áudio, operadora e códigos.'};
+const ico=d=>{const n=document.createElementNS('http://www.w3.org/2000/svg','svg');n.setAttribute('viewBox','0 0 24 24');n.innerHTML=`<path d="${d}"/>`;return n};
+let tab='Painel',S=null,C=null,saved='',dirty=false;
+const $=i=>document.getElementById(i);
+function el(tag,attrs,...kids){const e=document.createElement(tag);
+ for(const[k,v]of Object.entries(attrs||{})){if(v==null)continue;if(k.startsWith('on'))e[k]=v;else if(k in e&&k!='list')e[k]=v;else e.setAttribute(k,v)}
+ for(const c of kids.flat())if(c!=null)e.append(c instanceof Node?c:String(c));return e}
+const post=(url,body)=>fetch(url,{method:'POST',headers:{'X-PBX':'1'},body});
+const table=(head,rows,none)=>rows.length?el('div',{className:'scroll'},el('table',{},el('tr',{},head.map(h=>el('th',{},h))),rows.map(r=>el('tr',{},r.map(c=>el('td',{},c)))))):el('div',{className:'empty'},none||'Nada por aqui.');
+const mmss=s=>`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+const span=(cls,t)=>el('span',{className:cls},t),st=(c,t)=>span('st s-'+c,t);
+const dur=s=>s<3600?mmss(s):s<86400?`${s/3600|0}h ${s%3600/60|0}m`:`${s/86400|0}d ${s%86400/3600|0}h`;
+// estado ao vivo de um ramal: [cor, texto]
+const extState=e=>!e.online&&!e.call?['mu','desconectado']:e.call?[{tocando:'wa',chamando:'a'}[e.call]||'ba',e.call]:e.dnd?['ba','não perturbe']:['ok','registrado'];
+const edge=c=>`--c:var(--${c=='mu'?'l':c})`;
+// junta as pernas de cada chamada numa linha só; derrubar quem originou encerra os dois lados
+function liveCalls(){const g=new Map();for(const c of S.calls)g.set(c.pair,[...g.get(c.pair)||[],c]);
+ return[...g.values()].map(l=>{const a=l.find(c=>c.id==c.pair)||l[0],others=l.filter(c=>c!=a),sum=k=>l.reduce((n,c)=>n+c[k],0);
+  return{id:a.id,from:a.user,to:a.peer||others.map(c=>c.user).join(', '),state:others.some(c=>c.state=='tocando')?'tocando':a.state,
+   app:a.app,hold:l.some(c=>c.hold),seconds:a.seconds,codec:[...new Set(l.map(c=>c.codec))].join('/'),
+   direct:l.every(c=>c.direct),rx:sum('rx'),lost:sum('lost'),jitter:Math.max(...l.map(c=>c.jitter))}})}
+const who=n=>{const x=S.extensions.find(x=>x.num==n);return x?.name?`${n} · ${x.name}`:n||'—'};
+const h2=(t,n)=>el('h2',{},t,n!=null?span('',n):null);
+const DAYS=['seg','ter','qua','qui','sex','sáb','dom'];
+
+// ---------- configuração: texto <-> modelo ----------
+function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['','5060','',''],ring:'20',ptime:'20',direct:'1',tz:'-3'};
+ for(const line of t.split('\n')){const i=line.indexOf('=');if(!line||line[0]=='#'||i<0)continue;
+  const k=line.slice(0,i),f=line.slice(i+1).split('|');
+  if(k=='ext')m.ext.push({num:f[0],name:f[1],pass:f[2],fa:f[3]||'',fb:f[4]||'',fn:f[5]||'',dnd:f[6]=='1'});
+  if(k=='group')m.group.push({num:f[0],members:f[1],strategy:f[2]||'all',seconds:f[3]||'0',name:f[4]||''});
+  if(k=='queue')m.queue.push({num:f[0],name:f[1],members:f[2],strategy:f[3]||'rr',ring:f[4]||'15',wait:f[5]||'120',over:f[6]||''});
+  if(k=='ivr')m.ivr.push({num:f[0],name:f[1],opts:f[2]||'',timeout:f[3]||''});
+  if(k=='out')m.out.push({name:f[0],pat:f[1]||'',strip:f[2]||'0',pre:f[3]||'',exts:f[4]||''});
+  if(k=='in')m.in.push({name:f[0],did:f[1]||'',cid:f[2]||'',days:f[3]||'',hours:f[4]||'',dest:f[5]||''});
+  if(k=='trunk')m.trunk=f.slice(0,4);
+  if(k=='ring_seconds')m.ring=f[0];if(k=='ptime')m.ptime=f[0];if(k=='direct_media')m.direct=f[0];if(k=='tz')m.tz=f[0]}
+ return m}
+const clean=v=>String(v??'').replace(/[|\r\n]/g,' ').trim();
+function serialize(m){const L=(k,a)=>k+'='+a.map(clean).join('|');const out=[];
+ m.ext.filter(e=>clean(e.num)).forEach(e=>out.push(L('ext',[e.num,e.name,e.pass,e.fa,e.fb,e.fn,e.dnd?1:0])));
+ m.group.forEach(g=>out.push(L('group',[g.num,g.members,g.strategy,g.seconds,g.name])));
+ m.queue.forEach(q=>out.push(L('queue',[q.num,q.name,q.members,q.strategy,q.ring,q.wait,q.over])));
+ m.ivr.forEach(v=>out.push(L('ivr',[v.num,v.name,v.opts,v.timeout])));
+ if(clean(m.trunk[0]))out.push(L('trunk',[0,1,2,3].map(i=>m.trunk[i]||'')));
+ m.out.forEach(r=>out.push(L('out',[r.name,r.pat,r.strip,r.pre,r.exts])));
+ m.in.forEach(r=>out.push(L('in',[r.name,r.did,r.cid,r.days,r.hours,r.dest])));
+ out.push('ring_seconds='+clean(m.ring),'ptime='+clean(m.ptime),'direct_media='+clean(m.direct),'tz='+clean(m.tz));return out.join('\n')+'\n'}
+// Sempre 10 vagas de ramal (o limite do PBX); vaga sem número não é salva.
+const blank=()=>({num:'',name:'',pass:'',fa:'',fb:'',fn:'',dnd:false});
+async function loadCfg(){C=parse(await(await fetch('/api/config')).text());while(C.ext.length<10)C.ext.push(blank());saved=serialize(C);dirty=false}
+async function save(){const r=await post('/api/config',serialize(C));const t=await r.text();
+ if(r.ok){await loadCfg();render();$('msg').textContent='Salvo.';$('msg').className='ok'}else{$('msg').textContent=t;$('msg').className='bad'}return r.ok}
+const field=(o,k,size,type)=>type=='check'?el('input',{type:'checkbox',checked:o[k],onchange:e=>{o[k]=e.target.checked;dirty=true}})
+ :type=='select'?el('select',{onchange:e=>{o[k]=e.target.value;dirty=true}},size.map(([v,t])=>el('option',{value:v,selected:o[k]==v},t)))
+ :el('input',{value:o[k]??'',className:type||'',list:type=='dest'?'dests':null,style:`width:${size+3}ch`,oninput:e=>{o[k]=e.target.value;dirty=true}});
+const randPass=()=>Array.from(crypto.getRandomValues(new Uint8Array(6)),b=>b.toString(16).padStart(2,'0')).join('');
+function nextNum(base){const used=new Set([...C.ext,...C.group,...C.queue,...C.ivr].map(x=>x.num));while(used.has(String(base)))base++;return String(base)}
+const saveBar=()=>el('div',{className:'bar'},el('button',{className:'pri',onclick:save},'Salvar'),el('span',{id:'msg'}));
+const change=f=>()=>{f();dirty=true;render()};
+function editor(list,head,row,make,help,order){
+ const tools=(i)=>[order?el('button',{className:'mv',title:'subir',onclick:change(()=>i&&list.splice(i-1,0,...list.splice(i,1)))},'↑'):null,
+  order?el('button',{className:'mv',title:'descer',onclick:change(()=>list.splice(i+1,0,...list.splice(i,1)))},'↓'):null,
+  el('button',{className:'del',onclick:change(()=>list.splice(i,1))},'Excluir')];
+ return[help?el('p',{className:'mut'},help):null,table([...(order?['#']:[]),...head,''],list.map((o,i)=>[...(order?[i+1]:[]),...row(o),el('span',{},tools(i))])),
+  el('div',{className:'bar'},el('button',{onclick:change(()=>list.push(make()))},'+ Adicionar'),el('button',{className:'pri',onclick:save},'Salvar'),el('span',{id:'msg'}))]}
+
+// ---------- plano de discagem (mesmas regras do firmware, src/config.cpp) ----------
+function one(p,n){let i=p[0]=='_'?1:0,j=0;
+ for(;i<p.length;i++,j++){const c=p[i].toUpperCase();if(c=='.')return j<n.length;if(c=='!')return true;if(j>=n.length)return false;const d=n[j];
+  if(c=='X'){if(d<'0'||d>'9')return false}else if(c=='Z'){if(d<'1'||d>'9')return false}else if(c=='N'){if(d<'2'||d>'9')return false}
+  else if(c=='['){const e=p.indexOf(']',i);if(e<0)return false;let ok=false;
+   for(let k=i+1;k<e;k++)if(k+2<e&&p[k+1]=='-'){ok||=d>=p[k]&&d<=p[k+2];k+=2}else ok||=d==p[k];if(!ok)return false;i=e}
+  else if(c!=d)return false}
+ return j==n.length}
+const match=(pats,n)=>pats.split(',').some(p=>p.trim()&&one(p.trim(),n));
+const list=s=>s.split(',').map(x=>x.trim()).filter(Boolean);
+function outRoute(caller,n){for(const r of C.out){if(list(r.exts).length&&!list(r.exts).includes(caller)||!match(r.pat,n))continue;
+ const d=r.pre+n.slice(+r.strip||0);if(/^\+?\d+$/.test(d))return{r,d}}}
+function inRoute(did,cid,day,min){for(const r of C.in){if(r.did&&!match(r.did,did)||r.cid&&!match(r.cid,cid))continue;
+ if(r.days&&!r.days.includes(day))continue;
+ if(r.hours){const[a,b]=r.hours.split('-').map(x=>+x.slice(0,2)*60+ +x.slice(3));if(a<=b?min<a||min>=b:min<a&&min>=b)continue}return r}}
+const internal=n=>[...C.ext,...C.group,...C.queue,...C.ivr].some(x=>x.num==n)||/^(80[01]|70[1-4])$/.test(n)||n[0]=='*';
+function destName(n){const f=(l,t)=>{const x=l.find(x=>x.num==n);return x&&`${t} ${n}${x.name?' · '+x.name:''}`};
+ return f(C.ext,'ramal')||f(C.group,'grupo')||f(C.queue,'fila')||f(C.ivr,'URA')||(n=='800'||n=='801'?'conferência '+n:n?n+' (não existe)':'—')}
+function boardNow(){const t=S&&S.now>1e9?new Date((S.now+S.tz*3600)*1000):null;
+ return t?{day:String(t.getUTCDay()||7),min:t.getUTCHours()*60+t.getUTCMinutes()}:null}
+function days(o){const b=el('span',{className:'days'});
+ DAYS.forEach((d,i)=>{const k=String(i+1);b.append(el('button',{title:d,className:o.days.includes(k)?'on':'',onclick:e=>{
+  o.days=o.days.includes(k)?o.days.replace(k,''):[...o.days+k].sort().join('');e.target.className=o.days.includes(k)?'on':'';dirty=true}},d[0].toUpperCase()))});return b}
+function hours(o){const[a,b]=(o.hours||'-').split('-');const set=()=>{const x=i1.value,y=i2.value;o.hours=x&&y&&x!=y?x+'-'+y:'';dirty=true};
+ const i1=el('input',{type:'time',value:a,onchange:set}),i2=el('input',{type:'time',value:b,onchange:set});return el('span',{},i1,'–',i2)}
+const PRESET_OUT=[['Emergência',{name:'Emergência',pat:'19X',strip:'0',pre:'',exts:''}],['Local (fixo e celular)',{name:'Local',pat:'0[2-9]XXXXXXX,09XXXXXXXX',strip:'1',pre:'',exts:''}],
+ ['Longa distância',{name:'Longa distância',pat:'00XXXXXXXXXX!',strip:'1',pre:'',exts:''}]];
+function tester(){const ext=C.ext.filter(e=>e.num),o1=el('p',{}),o2=el('p',{}),now=boardNow();
+ const who=el('select',{},ext.map(e=>el('option',{value:e.num},e.num+(e.name?' · '+e.name:'')))),num=el('input',{className:'mono',placeholder:'033334444',size:14});
+ const did=el('input',{className:'mono',placeholder:'qualquer',size:12}),cid=el('input',{className:'mono',placeholder:'qualquer',size:12});
+ const day=el('select',{},DAYS.map((d,i)=>el('option',{value:i+1,selected:now&&now.day==i+1},d))),hr=el('input',{type:'time',value:now?`${String(now.min/60|0).padStart(2,'0')}:${String(now.min%60).padStart(2,'0')}`:'09:00'});
+ const run1=()=>{const n=num.value.trim();if(!n){o1.textContent='';return}
+  if(internal(n)){o1.className='mut';o1.textContent='Número interno: não sai pela operadora.';return}
+  const r=outRoute(who.value,n);o1.className=r?'ok':'bad';o1.textContent=r?`Regra “${r.r.name}”: a operadora recebe ${r.d}`:'Nenhuma regra serve: o ramal ouve “número inexistente”.'};
+ const run2=()=>{const[h,m]=hr.value.split(':');const r=inRoute(did.value.trim(),cid.value.trim(),day.value,+h*60+ +m);
+  o2.className=r?'ok':'bad';o2.textContent=r?`Regra “${r.name}” → ${destName(r.dest)}`:'Nenhuma regra serve: a chamada é recusada.'};
+ [who,num].forEach(x=>x.oninput=run1);[did,cid,day,hr].forEach(x=>x.oninput=run2);run2();
+ return el('div',{className:'test'},el('div',{},el('b',{},'Saída'),el('div',{className:'bar'},'Ramal',who,'disca',num),o1),
+  el('div',{},el('b',{},'Entrada'),el('div',{className:'bar'},'Discado',did,'Bina',cid),el('div',{className:'bar'},day,hr,span('mut',now?'(hora da placa)':'')),o2))}
+
+// QR em modo byte, correção M, versões 1-10 (baseado no algoritmo de referência de Nayuki).
+function qr(text,fixMask){const data=[...new TextEncoder().encode(text)],EC=[10,16,26,18,24,16,18,22,22,26],NB=[1,1,1,2,2,4,4,4,5,5];
+ const raw=v=>{let r=(16*v+128)*v+64;if(v>=2){const n=(v/7|0)+2;r-=(25*n-10)*n-55;if(v>=7)r-=36}return r};
+ let v=1;while(v<=10&&(raw(v)>>3)-EC[v-1]*NB[v-1]<data.length+3)v++;if(v>10)throw Error('QR: texto longo');
+ const ec=EC[v-1],nb=NB[v-1],total=raw(v)>>3,cap=total-ec*nb,bits=[],put=(x,n)=>{for(let i=n-1;i>=0;i--)bits.push(x>>>i&1)};
+ put(4,4);put(data.length,v<10?8:16);data.forEach(b=>put(b,8));put(0,Math.min(4,cap*8-bits.length));while(bits.length%8)bits.push(0);
+ const cw=[];for(let i=0;i<bits.length;i+=8)cw.push(parseInt(bits.slice(i,i+8).join(''),2));for(let p=0xEC;cw.length<cap;p^=0xFD)cw.push(p);
+ const mul=(x,y)=>{let z=0;for(let i=7;i>=0;i--){z=(z<<1)^((z>>>7)*0x11D);z^=(y>>>i&1)*x}return z};
+ const div=Array(ec).fill(0);div[ec-1]=1;for(let i=0,r=1;i<ec;i++){for(let j=0;j<ec;j++){div[j]=mul(div[j],r);if(j+1<ec)div[j]^=div[j+1]}r=mul(r,2)}
+ const rs=d=>{const r=Array(ec).fill(0);for(const b of d){const f=b^r.shift();r.push(0);div.forEach((c,i)=>r[i]^=mul(c,f))}return r};
+ const short=nb-total%nb,sl=(total/nb|0)-ec,blocks=[];for(let i=0,k=0;i<nb;i++){const n=sl+(i<short?0:1);blocks.push(cw.slice(k,k+n));k+=n}
+ const all=[];for(let i=0;i<=sl;i++)blocks.forEach(b=>i<b.length&&all.push(b[i]));const eb=blocks.map(rs);for(let i=0;i<ec;i++)eb.forEach(b=>all.push(b[i]));
+ const s=v*4+17,M=[...Array(s)].map(()=>Array(s).fill(false)),F=[...Array(s)].map(()=>Array(s).fill(false)),set=(x,y,d)=>{M[y][x]=d;F[y][x]=true};
+ for(let i=0;i<s;i++){set(6,i,i%2==0);set(i,6,i%2==0)}
+ for(const[x,y]of[[3,3],[s-4,3],[3,s-4]])for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){const d=Math.max(Math.abs(dx),Math.abs(dy)),xx=x+dx,yy=y+dy;if(xx>=0&&xx<s&&yy>=0&&yy<s)set(xx,yy,d!=2&&d!=4)}
+ if(v>1){const n=(v/7|0)+2,st=Math.ceil((v*4+4)/(n*2-2))*2,p=[6];for(let q=s-7;p.length<n;q-=st)p.splice(1,0,q);
+  p.forEach((a,i)=>p.forEach((b,j)=>{if(!(i==0&&j==0||i==0&&j==n-1||i==n-1&&j==0))for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(a+dx,b+dy,Math.max(Math.abs(dx),Math.abs(dy))!=1)}))}
+ const fmt=m=>{const d=m;let r=d;for(let i=0;i<10;i++)r=(r<<1)^((r>>>9)*0x537);const b=(d<<10|r)^0x5412,g=i=>(b>>>i&1)==1;
+  for(let i=0;i<6;i++)set(8,i,g(i));set(8,7,g(6));set(8,8,g(7));set(7,8,g(8));for(let i=9;i<15;i++)set(14-i,8,g(i));
+  for(let i=0;i<8;i++)set(s-1-i,8,g(i));for(let i=8;i<15;i++)set(8,s-15+i,g(i));set(8,s-8,true)};
+ fmt(0);if(v>=7){let r=v;for(let i=0;i<12;i++)r=(r<<1)^((r>>>11)*0x1F25);const b=v<<12|r;for(let i=0;i<18;i++){const t=(b>>>i&1)==1,a=s-11+i%3,c=i/3|0;set(a,c,t);set(c,a,t)}}
+ let k=0;for(let r=s-1;r>=1;r-=2){if(r==6)r=5;for(let vt=0;vt<s;vt++)for(let j=0;j<2;j++){const x=r-j,y=(r+1)&2?vt:s-1-vt;
+  if(!F[y][x]&&k<all.length*8){M[y][x]=(all[k>>3]>>>(7-(k&7))&1)==1;k++}}}
+ const MK=[(x,y)=>(x+y)%2,(x,y)=>y%2,(x,y)=>x%3,(x,y)=>(x+y)%3,(x,y)=>((x/3|0)+(y/2|0))%2,(x,y)=>x*y%2+x*y%3,(x,y)=>(x*y%2+x*y%3)%2,(x,y)=>((x+y)%2+x*y%3)%2];
+ const apply=m=>{for(let y=0;y<s;y++)for(let x=0;x<s;x++)if(!F[y][x]&&!MK[m](x,y))M[y][x]=!M[y][x]};
+ const score=()=>{let p=0,dark=0;for(let y=0;y<s;y++)for(let x=0;x<s;x++){dark+=M[y][x];if(x<s-1&&y<s-1&&M[y][x]==M[y][x+1]&&M[y][x]==M[y+1][x]&&M[y][x]==M[y+1][x+1])p+=3}
+  for(let a=0;a<2;a++)for(let i=0;i<s;i++){let run=1;for(let j=1;j<=s;j++){const c=j<s&&(a?M[j][i]:M[i][j])==(a?M[j-1][i]:M[i][j-1]);if(c)run++;else{if(run>=5)p+=run-2;run=1}}}
+  return p+10*Math.floor(Math.abs(dark*20-s*s*10)/(s*s))};
+ let best=fixMask??0;if(fixMask==null){let low=1e9;for(let m=0;m<8;m++){apply(m);fmt(m);const sc=score();if(sc<low){low=sc;best=m}apply(m)}}
+ apply(best);fmt(best);return M}
+function copy(t,b){const a=el('textarea',{value:t});document.body.append(a);a.select();document.execCommand('copy');a.remove();const o=b.textContent;b.textContent='Copiado';setTimeout(()=>b.textContent=o,1200)}
+// Login do Echo por QR: a placa cria um token de uma leitura (5 min) e uma chave que só vai no QR; o app busca a conta
+// em /prov/TOKEN e decifra com a chave (AES-128-GCM). No PC, cole o link na tela de entrada do Echo.
+async function showQr(e){const close=()=>$('modal')?.remove();close();
+ const box=el('div',{}),m=el('div',{id:'modal',onclick:ev=>ev.target==m&&close()},box);document.body.append(m);
+ box.append(el('h3',{},`Ramal ${e.num}${e.name?' · '+e.name:''}`));
+ if(serialize(C)!==saved){box.append(el('p',{},'Salve as alterações antes de gerar o QR: o celular recebe o que está gravado na placa.'),el('div',{className:'bar'},el('button',{onclick:close},'Fechar')));return}
+ const r=await post('/api/prov?ext='+e.num);if(!r.ok){box.append(el('p',{className:'bad'},'Não consegui gerar o QR.'));return}
+ const [t,k]=(await r.text()).split(' '),url=`echo://login?h=${S?.ip||location.hostname}${location.port?':'+location.port:''}&t=${t}&k=${k}`,M=qr(url),n=M.length+8,d=[];
+ M.forEach((row,y)=>row.forEach((on,x)=>on&&d.push(`M${x+4} ${y+4}h1v1h-1z`)));
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',`0 0 ${n} ${n}`);svg.setAttribute('class','qr');svg.innerHTML=`<path d="${d.join('')}"/>`;
+ box.append(svg,el('ol',{},el('li',{},'Conecte o celular ao Wi-Fi do escritório.'),
+  el('li',{},'No Echo, toque em “Entrar com QR code” e aponte para este código. No PC: “Copiar link” e cole no Echo.')),
+  el('p',{className:'mut'},'Vale uma única leitura, por 5 minutos. Gerar outro invalida este.'),
+  el('div',{className:'bar'},el('button',{onclick:ev=>copy(url,ev.target)},'Copiar link'),el('button',{className:'pri',onclick:close},'Fechar')))}
+document.addEventListener('keydown',e=>e.key=='Escape'&&$('modal')?.remove());
+
+// ---------- áudio: qualquer arquivo -> u-law 8 kHz no navegador ----------
+function ulaw(x){let s=Math.max(-32635,Math.min(32635,x*32767|0)),sign=0;if(s<0){s=-s;sign=128}s+=132;let e=7;for(let m=16384;!(s&m)&&e>0;m>>=1)e--;return~(sign|(e<<4)|((s>>(e+3))&15))&255}
+async function upload(name,file,out){try{out.textContent='convertendo…';
+ const ac=new AudioContext(),buf=await ac.decodeAudioData(await file.arrayBuffer());ac.close();
+ const off=new OfflineAudioContext(1,Math.min(Math.ceil(buf.duration*8000),360000),8000),src=off.createBufferSource();
+ src.buffer=buf;src.connect(off.destination);src.start();const pcm=(await off.startRendering()).getChannelData(0);
+ out.textContent='enviando…';const r=await post('/api/audio?name='+name,Uint8Array.from(pcm,ulaw));const t=await r.text();
+ S=await(await fetch('/api/status')).json();render();out.textContent=t;
+}catch(e){out.textContent='não consegui ler ou enviar esse áudio'}}
+const space=()=>S&&el('p',{className:'mut'},`Livre na placa: ${Math.round(S.fsFree/1024)} KB, cerca de ${Math.max(0,Math.floor((S.fsFree-65536)/8000))} s de áudio (8 KB por segundo).`);
+function audioRow(name,label,removable){const out=el('span',{className:'mut'});
+ return[label,el('input',{type:'file',accept:'audio/*',onchange:e=>e.target.files[0]&&upload(name,e.target.files[0],out)}),
+ removable?el('button',{onclick:async()=>{const r=await post('/api/audio/delete?name='+name);out.textContent=r.ok?'voltou ao padrão':'já é o padrão'}},'Usar padrão'):'',out]}
+
+// ---------- telas ----------
+const VIEWS={
+Painel(){if(!S)return[span('mut','Aguardando a placa…')];
+ const on=S.extensions.filter(e=>e.online).length,waiting=S.queues.reduce((n,q)=>n+q.waiting.length,0);
+ const stat=(l,v,pct)=>el('div',{},l,el('b',{},v),pct!=null?el('div',{className:'m'},el('i',{style:`width:${Math.min(100,pct)}%;--c:var(${pct>80?'--ba':pct>60?'--wa':'--a'})`})):null);
+ const quality=c=>{if(c.direct)return st('ok','direto');if(!c.rx)return span('mut','—');const p=100*c.lost/(c.rx+c.lost);
+  return st(p>5||c.jitter>60?'ba':p>1||c.jitter>30?'wa':'ok',`${p.toFixed(1)}% · ${c.jitter} ms`)};
+ const tile=e=>{if(!e)return el('div',{className:'vago'},el('b',{},'—'),el('small',{},'vaga livre'),el('small',{},' '));
+  const[c,t]=extState(e);
+  return el('div',{style:edge(c),title:e.from||''},el('b',{},e.num),el('small',{},e.name||' '),
+   el('small',{},st(c,t),e.fwd?' → '+e.fwd:''))};
+ const calls=liveCalls();
+ return[['panic','watchdog','brownout'].includes(S.reset)?el('div',{className:'alert'},'O último reinício da placa foi por '+S.reset+'.'):null,
+  el('div',{className:'stats'},stat('Ramais registrados',`${on} de ${S.extensions.length}`),stat('Canais de áudio',`${S.media} / ${S.maxMedia}`,100*S.media/S.maxMedia),
+   stat('Carga do PBX',S.load+'%',S.load),stat('Memória livre',Math.round(S.heap/1024)+' KB'),stat('Esperando em fila',waiting)),
+  h2('Ramais',`${on} registrados`),el('div',{className:'blf'},[...S.extensions,...Array(Math.max(0,10-S.extensions.length)).fill(null)].map(tile)),
+  h2('Chamadas ao vivo',calls.length||''),table(['Origem → destino','Estado','Duração','Codec','Perda · jitter',''],calls.map(c=>[el('span',{},el('b',{},who(c.from)),span('mut',' → '),el('b',{},who(c.to))),
+   c.state+(c.app?' · '+c.app:'')+(c.hold?' · espera':''),mmss(c.seconds),c.codec,quality(c),el('button',{className:'del',onclick:()=>post('/api/hangup?id='+c.id)},'Derrubar')]),'Nenhuma chamada agora.'),
+  S.queues.length?h2('Filas'):null,S.queues.length?table(['Fila','Nome','Esperando','Livres','Atendidas','Desistiram','Transbordo'],S.queues.map(q=>[q.num,q.name,
+   q.waiting.length?st('wa',q.waiting.map(w=>`${w.from} (${mmss(w.seconds)})`).join(', ')):'0',q.free,q.answered,q.abandoned,q.overflow])):null]},
+'Histórico'(){if(!S)return[];const when=c=>c.start>1e9?new Date(c.start*1000).toLocaleString():'—';
+ const csv=()=>{const a=el('a',{download:'chamadas.csv',href:URL.createObjectURL(new Blob(['quando;de;para;segundos;atendida\n'+S.cdr.map(c=>[when(c),c.from,c.to,c.seconds,c.answered?'sim':'não'].map(x=>String(x).replace(/^[=+\-@]/,"'$&").replace(/;/g,',')).join(';')).join('\n')],{type:'text/csv'}))});a.click()};
+ return[el('div',{className:'bar'},el('button',{onclick:csv},'Exportar CSV')),
+  table(['Quando','De','Para','Duração','Atendida'],S.cdr.map(c=>[when(c),c.from,c.to,mmss(c.seconds),c.answered?st('ok','sim'):st('ba','não')]),'Nenhuma chamada desde que a placa ligou.')]},
+Ramais(){const ip=S?.ip||location.hostname;
+ const card=(e,i)=>{if(!e.num)return el('div',{className:'ext vago'},span('','Vaga livre'),el('button',{onclick:change(()=>Object.assign(e,{num:nextNum(100),pass:randPass()}))},'+ Criar ramal'));
+  const pw=el('input',{type:'password',value:e.pass,className:'mono',autocomplete:'new-password',oninput:ev=>{e.pass=ev.target.value;dirty=true}});
+  const eye=el('button',{title:'mostrar ou esconder a senha',onclick:()=>{const h=pw.type=='password';pw.type=h?'text':'password';eye.textContent=h?'Ocultar':'Mostrar'}},'Mostrar');
+  const fwd=(k,l)=>{const f=field(e,k,4,'dest');f.style.width='100%';return el('span',{},el('small',{},l),f)};
+  const status=el('div',{});
+  const box=el('div',{className:'ext'},
+   el('header',{},field(e,'num',4),el('input',{className:'name',value:e.name,placeholder:'Nome do ramal',oninput:ev=>{e.name=ev.target.value;dirty=true}})),
+   status,
+   el('label',{},'Senha',el('span',{className:'pw'},pw,eye,el('button',{title:'gerar senha nova',onclick:()=>{e.pass=pw.value=randPass();dirty=true}},'Nova'),
+    el('button',{onclick:ev=>copy(pw.value,ev.target)},'Copiar'))),
+   el('label',{},'Desviar para',el('span',{className:'fw'},fwd('fa','sempre'),fwd('fb','ocupado'),fwd('fn','não atende'))),
+   el('label',{className:'row'},'Não perturbe',el('span',{},el('input',{type:'checkbox',className:'sw',checked:e.dnd,onchange:ev=>{e.dnd=ev.target.checked;dirty=true}}))),
+   el('footer',{},el('button',{className:'pri',onclick:()=>showQr(e)},'QR para o celular'),el('button',{className:'del',onclick:change(()=>C.ext[i]=blank())},'Excluir')));
+  // atualiza só o estado: redesenhar o cartão tiraria o foco de quem está digitando
+  let shown;box.live=()=>{const x=S?.extensions.find(x=>x.num==e.num),[c,t]=x?extState(x):['mu','novo'],s=t+(x?.online&&x.from?' · '+x.from:'');
+   if(s!=shown){shown=s;box.style.cssText=edge(c);status.replaceChildren(st(c,s))}};
+  e.num&&box.live();return box};
+ return[el('div',{className:'info'},el('span',{},'Servidor ',el('code',{},ip)),el('span',{},'Porta ',el('code',{},'5060'),' UDP'),el('span',{},'Usuário: o número do ramal'),
+   span('mut','Celular: Echo lendo o QR do ramal')),dests(),el('div',{className:'exts'},C.ext.map(card)),saveBar()]},
+Grupos(){return[dests(),...editor(C.group,['Número','Nome','Ramais (100,101)','Toque','Segundos (0 = padrão)'],
+ g=>[field(g,'num',6),field(g,'name',14),field(g,'members',24),field(g,'strategy',[['all','todos juntos'],['seq','um por vez']],'select'),field(g,'seconds',5)],
+ ()=>({num:nextNum(200),name:'',members:'',strategy:'all',seconds:'0'}))]},
+Filas(){return[dests(),...editor(C.queue,['Número','Nome','Atendentes (100,101)','Distribuição','Toque (s)','Espera (s)','Transbordo'],
+ q=>[field(q,'num',4),field(q,'name',10),field(q,'members',15),field(q,'strategy',[['rr','rodízio'],['all','todos livres']],'select'),field(q,'ring',3),field(q,'wait',3),field(q,'over',4,'dest')],
+ ()=>({num:nextNum(300),name:'',members:'',strategy:'rr',ring:'15',wait:'120',over:''}),'Ao estourar a espera, a chamada vai para o transbordo.')]},
+URA(){return[dests(),...editor(C.ivr,['Número','Nome','Opções (1:100,2:300)','Sem opção vai para'],
+  v=>[field(v,'num',6),field(v,'name',14),field(v,'opts',34,'mono'),field(v,'timeout',8,'dest')],()=>({num:nextNum(600),name:'',opts:'1:100',timeout:''}),
+  'Quem liga ouve o anúncio e digita uma opção ou o ramal direto. Salve antes de enviar o anúncio.'),
+  h2('Anúncio de cada URA'),space(),table(['URA','Arquivo (até 45 s)','',''],C.ivr.map(v=>audioRow('ivr_'+v.num,`${v.num} ${v.name}`,true)))]},
+Rotas(){const off=!clean(C.trunk[0]);
+ return[off?el('div',{className:'alert'},'Sem operadora configurada: estas regras só valem depois de preencher o tronco em Geral.'):null,
+  el('p',{className:'mut'},'As regras valem de cima para baixo: a primeira que servir é usada. Padrões: ',
+   ...[['X','0 a 9'],['Z','1 a 9'],['N','2 a 9'],['[1-5]','faixa'],['.','um ou mais'],['!','zero ou mais']].flatMap(([c,t])=>[el('code',{},c),' '+t+'  ']),' · vírgula separa padrões.'),
+  dests(),
+  h2('Saída','o que os ramais discam para fora'),
+  ...editor(C.out,['Nome','Padrão discado','Tirar','Incluir na frente','Só estes ramais'],
+   r=>[field(r,'name',12),field(r,'pat',24,'mono'),field(r,'strip',2),field(r,'pre',6,'mono'),field(r,'exts',12)],
+   ()=>({name:'',pat:'0.',strip:'1',pre:'',exts:''}),null,true),
+  el('div',{className:'bar'},span('mut','Modelos:'),PRESET_OUT.map(([t,r])=>el('button',{onclick:change(()=>C.out.push({...r}))},t))),
+  h2('Entrada','chamadas que chegam pela operadora'),
+  ...editor(C.in,['Nome','Número discado','Bina','Dias','Horário','Destino'],
+   r=>[field(r,'name',9),field(r,'did',8,'mono'),field(r,'cid',7,'mono'),days(r),hours(r),el('span',{title:destName(r.dest)},field(r,'dest',5,'dest'))],
+   ()=>({name:'',did:'',cid:'',days:'',hours:'',dest:C.ext.find(e=>e.num)?.num||''}),'Campos vazios valem para qualquer número, dia ou horário. Sem nenhuma regra que sirva, a chamada é recusada.',true),
+  el('div',{className:'bar'},span('mut','Modelos:'),
+   el('button',{onclick:change(()=>C.in.push({name:'Horário comercial',did:'',cid:'',days:'12345',hours:'08:00-18:00',dest:C.ivr[0]?.num||C.ext.find(e=>e.num)?.num||''}))},'Horário comercial'),
+   el('button',{onclick:change(()=>C.in.push({name:'Fora do horário',did:'',cid:'',days:'',hours:'',dest:C.ext.find(e=>e.num)?.num||''}))},'Fora do horário')),
+  h2('Testar','usa o que está na tela, mesmo antes de salvar'),tester()]},
+'Áudios'(){return[el('p',{className:'mut'},'Envie qualquer arquivo que o navegador toque (MP3, WAV, OGG, M4A…); ele converte para o formato da placa (G.711 u-law, 8 kHz, mono). Evite enviar durante o expediente: gravar na memória pode causar um engasgo no áudio.'),space(),
+ table(['Áudio','Arquivo (até 45 s)','',''],[audioRow('moh','Música de espera',true),audioRow('qwait','Aviso da fila'),audioRow('ivr','Anúncio padrão da URA')])]},
+Geral(){const t=C.trunk,row=(l,i,n)=>[l,el('input',{value:t[i]||'',size:n||24,type:i==3?'password':'text',oninput:e=>{t[i]=e.target.value;dirty=true}})];
+ return[h2('Toque e áudio'),table(['Opção','Valor'],[['Segundos tocando antes de desviar',field(C,'ring',5)],['Pacote de áudio (40 ms dobra a folga do Wi-Fi)',field(C,'ptime',[['20','20 ms'],['40','40 ms'],['60','60 ms']],'select')],
+   ['Áudio direto entre ramais (a placa só sinaliza)',field(C,'direct',[['1','sim'],['0','não']],'select')],
+   ['Fuso horário (vale para os horários das rotas)',field(C,'tz',[['-2','UTC−2 · Fernando de Noronha'],['-3','UTC−3 · Brasília'],['-4','UTC−4 · Manaus'],['-5','UTC−5 · Rio Branco'],['0','UTC']],'select')]]),
+  h2('Operadora (tronco SIP)','deixe o host vazio para desligar; as regras ficam em Rotas'),table(['Opção','Valor'],[row('Host',0),row('Porta',1,6),row('Usuário',2),row('Senha',3)]),
+  saveBar(),
+  h2('Códigos de serviço'),table(['Código','Faz'],[['*43','teste de eco'],['*8','capturar chamada tocando'],['*72N','desviar tudo para N'],['*73','cancelar desvio'],['*78 / *79','liga / desliga não perturbe'],['701–704','estacionar (transfira) e retirar (disque)'],['800, 801','salas de conferência']].map(([c,f])=>[el('code',{},c),f]))]}
+};
+function dests(){return el('datalist',{id:'dests'},[['ext','ramal'],['group','grupo'],['queue','fila'],['ivr','URA']].flatMap(([k,t])=>C[k].filter(x=>x.num).map(x=>el('option',{value:x.num,label:`${t} ${x.name||''}`}))),
+ el('option',{value:'800',label:'conferência'}),el('option',{value:'801',label:'conferência'}))}
+const LIVE=['Painel','Histórico'];  // redesenham a cada evento; Ramais só atualiza o estado dos cartões
+// Alteração não salva: aviso na própria página (o confirm() do navegador pode ficar escondido e congelar a tela).
+// Compara com o que está salvo: marcar e desmarcar não conta como alteração.
+function unsaved(t){$('unsaved')?.remove();const go=()=>open_(t,true);
+ $('main').prepend(el('div',{id:'unsaved',className:'alert bar'},el('b',{},'Há alterações não salvas nesta tela.'),
+  el('button',{className:'pri',onclick:async()=>{if(await save())go()}},'Salvar e ir para '+t),
+  el('button',{onclick:go},'Descartar'),el('button',{onclick:()=>$('unsaved').remove()},'Continuar editando')));scrollTo(0,0)}
+async function open_(t,force){if(!force&&C&&!LIVE.includes(tab)&&serialize(C)!==saved)return unsaved(t);tab=t;if(!LIVE.includes(t)||!C)await loadCfg();render();stream()}
+function topBar(){const tr={off:['mu','desligada'],ip:['ok','por IP'],up:['ok','registrada'],down:['ba','sem registro']}[S?.trunk]||['mu','—'];
+ const clock=S&&S.now>1e9?new Date((S.now+S.tz*3600)*1000).toISOString().slice(11,16):'sem hora';
+ $('top').replaceChildren(live,...(S?[el('span',{},'Endereço ',el('b',{},S.ip)),el('span',{},'Operadora ',st(tr[0],tr[1])),el('span',{},'Hora da placa ',el('b',{},clock)),el('span',{},'No ar ',el('b',{},dur(S.uptime)))]:[]))}
+function render(){$('nav').replaceChildren(el('b',{},'PBX32'),el('small',{},'central telefônica'),
+  ...MENU.flatMap(([g,ts])=>[el('h6',{},g),...ts.map(t=>el('button',{className:t==tab?'on':'',onclick:()=>open_(t)},ico(ICON[t]),t))]));
+ topBar();$('title').textContent=tab;$('sub').textContent=SUB[tab];$('main').replaceChildren(...VIEWS[tab]().filter(Boolean))}
+const live=st('wa','conectando…');
+// Reconecta sempre: o EventSource desiste sozinho se a placa responder com erro uma única vez.
+// Só fica conectado com a aba visível numa tela ao vivo: cada conexão aberta custa memória da placa.
+let events=null,last=0;
+const wanted=()=>!document.hidden&&(LIVE.includes(tab)||tab=='Ramais');
+// não redesenha entre apertar e soltar o botão do mouse, senão o clique se perde
+let pressed=false;
+addEventListener('pointerdown',()=>pressed=true);
+for(const ev of['pointerup','pointercancel','blur'])addEventListener(ev,()=>setTimeout(()=>pressed=false));
+const setLive=(c,t)=>{live.className='st s-'+c;live.textContent=t};
+function offline(){setLive('wa','reconectando…')}
+function stream(){if(!wanted()){events?.close();events=null;setLive('mu','pausado')}else if(!events)connect()}
+function connect(){events?.close();last=Date.now();events=new EventSource('/api/events');events.onerror=offline;
+ events.onmessage=e=>{last=Date.now();try{S=JSON.parse(e.data)}catch{return}setLive('ok','ao vivo');
+  if(LIVE.includes(tab)&&!pressed)render();else{topBar();if(tab=='Ramais')document.querySelectorAll('.ext').forEach(b=>b.live?.())}}}
+setInterval(()=>{if(events&&Date.now()-last>9000){offline();connect()}},3000);
+document.addEventListener('visibilitychange',stream);
+stream();
+loadCfg().then(render);
+</script></html>

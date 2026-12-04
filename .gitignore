@@ -1,0 +1,5 @@
+secrets.h
+data/config.txt
+build/
+graphify-out/
+__pycache__/
