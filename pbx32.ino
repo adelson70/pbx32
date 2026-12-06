@@ -87,6 +87,7 @@ void setup() {
   configTime(0, 0, "pool.ntp.org", "a.st1.ntp.br");
   MDNS.begin("pbx");
   MDNS.addService("sip", "udp", 5060);
+  MDNS.addService("sip", "tcp", 5060);
   MDNS.addService("http", "tcp", 80);
   MDNS.addService("https", "tcp", 443);
   MDNS.addService("sips", "tcp", 5061);

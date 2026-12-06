@@ -193,6 +193,19 @@ Sdp parseSdp(const string &body) {
       }
       if (inAudio && v.compare(0, 7, "rtpmap:") == 0 && lower(v).find("telephone-event/8000") != string::npos)
         s.dtmfPt = atoi(v.c_str() + 7);
+      // a=crypto:TAG SUITE inline:... (RFC 4568): só a suíte obrigatória; a linha vai para o outro telefone,
+      // então só caracteres visíveis e tamanho limitado
+      if (inAudio && s.crypto.empty() && v.compare(0, 7, "crypto:") == 0) {
+        size_t sp = v.find(' ');
+        string rest = sp == string::npos ? "" : trim(v.substr(sp + 1));
+        bool clean = rest.size() < 160;
+        for (char ch : rest)
+          if (ch < ' ' || ch > '~') clean = false;
+        if (clean && rest.compare(0, 24, "AES_CM_128_HMAC_SHA1_80 ") == 0 && rest.find("inline:") != string::npos) {
+          s.crypto = rest;
+          s.cryptoTag = atoi(v.c_str() + 7);
+        }
+      }
     }
   }
   for (int pt : pts)
@@ -208,7 +221,7 @@ Sdp parseSdp(const string &body) {
 
 // codec < 0: oferta com os dois codecs G.711.
 string buildSdp(const string &ip, int port, int codec, int dtmfPt, const char *direction, uint32_t sessId, uint32_t ver,
-                int ptime, const string &connIp) {
+                int ptime, const string &connIp, const string &crypto) {
   string s = fmt("v=0\r\no=pbx %u %u IN IP4 %s\r\ns=esp32-pbx\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP", (unsigned)sessId,
                  (unsigned)ver, ip.c_str(), (connIp.empty() ? ip : connIp).c_str(), port);
   if (codec < 0) s += " 0 8";
@@ -219,5 +232,6 @@ string buildSdp(const string &ip, int port, int codec, int dtmfPt, const char *d
   if (codec < 0 || codec == 8) s += "a=rtpmap:8 PCMA/8000\r\n";
   if (dtmfPt >= 0) s += fmt("a=rtpmap:%d telephone-event/8000\r\na=fmtp:%d 0-16\r\n", dtmfPt, dtmfPt);
   s += fmt("a=ptime:%d\r\na=%s\r\n", ptime, direction);
+  if (!crypto.empty()) s += "a=crypto:" + crypto + "\r\n";
   return s;
 }

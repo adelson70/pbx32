@@ -114,8 +114,15 @@ def tones(path, start=0.0, end=None):
 class Phone:
     PORT = 5070
 
-    def __init__(self, ext, hz, extra=()):
+    def __init__(self, ext, hz, extra=(), tls=False, tcp=False):
         self.ext, self.hz = ext, hz
+        # TLS: registro e chamadas pela porta SIP/TLS do PBX (certificado próprio, sem conferir)
+        self.dest = f"{HOST}:{SIP + 1 if not args.device else 5061};transport=tls" if tls else f"{HOST}:{SIP}"
+        if tls:
+            extra = (f"--registrar=sip:{self.dest}", "--use-tls", *extra)
+        if tcp:  # SIP por TCP sem cifra; o pjsua só tem este transporte
+            self.dest += ";transport=tcp"
+            extra = (f"--registrar=sip:{self.dest}", "--no-udp", *extra)
         Phone.PORT += 1
         self.port = Phone.PORT
         self.wav, self.rec = f"{TMP}/tom{hz}.wav", f"{TMP}/rec{ext}_{time.time():.0f}.wav"
@@ -126,7 +133,7 @@ class Phone:
             f.write("\n".join([
                 f"--id=sip:{ext}@{HOST}", f"--registrar=sip:{HOST}:{SIP}", "--realm=*", f"--username={ext}",
                 f"--password={PASS[ext]}", f"--local-port={self.port}", f"--rtp-port={4000 + (self.port - 5070) * 100}",
-                f"--ip-addr={LOCAL}", "--null-audio", "--no-tcp", "--no-vad", f"--play-file={self.wav}",
+                f"--ip-addr={LOCAL}", "--null-audio", *([] if tcp else ["--no-tcp"]), "--no-vad", f"--play-file={self.wav}",
                 f"--rec-file={self.rec}", "--auto-answer=200", "--auto-play", "--auto-rec", "--max-calls=4",
                 "--log-level=4", "--app-log-level=4", "--no-tones", "--use-timer=1", "--norefersub", *extra]) + "\n")
         self.p = subprocess.Popen(["stdbuf", "-oL", PJSUA, f"--config-file={conf}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -165,7 +172,7 @@ class Phone:
 
     def call(self, number):
         m = self.mark()
-        self.cmd("m", f"sip:{number}@{HOST}:{SIP}")
+        self.cmd("m", f"sip:{number}@{self.dest}")
         self.wait(r"state changed to CONFIRMED", 15, f"{self.ext} atender {number}", m)
         self.cmd("cl")
         time.sleep(0.3)
@@ -327,6 +334,68 @@ def ura_com_dtmf_e_eco():
     t = tones(c.rec)  # a gravação do 102 tem as duas chamadas: o 100 (440 Hz) e depois o próprio eco (1700 Hz)
     assert t[440] >= 0.15 and t[1700] >= 0.15, f"102 ouviu {t}"
     return f"URA encaminhou com DTMF; 102 ouviu {t}"
+
+
+@scen
+def ligacao_por_tcp():
+    a, b = Phone("100", 440, tcp=True), Phone("101", 1000)
+    try:
+        a.call("101")
+        b.answered()
+        wait_status(lambda c: len(c) == 2 and all(x["direct"] for x in c), 8, "mídia direta")
+        time.sleep(4)
+        a.cmd("H")
+        wait_status(lambda c: not any(x["direct"] for x in c), 8, "espera pelo PBX")
+        time.sleep(2)
+        a.cmd("v")
+        wait_status(lambda c: len(c) == 2 and all(x["direct"] for x in c), 8, "direta de novo")
+        b.hangup()  # o BYE chega ao 100 pela conexão que ele abriu
+        a.wait(r"DISCONNECTED", 8)
+        time.sleep(1)
+    finally:
+        a.close(), b.close()
+    ta, tb = check(a.rec, 1000, 1, 5), check(b.rec, 440, 1, 5)
+    return f"100 (TCP) ouviu {ta}, 101 (UDP) ouviu {tb}"
+
+
+@scen
+def srtp_em_midia_direta_por_tls():
+    # PJSIP com SRTP opcional (como o Echo por TLS): o PBX repassa as chaves e o áudio direto vai cifrado.
+    if not BASE.startswith("https"):
+        return "sem TLS neste PBX"
+    srtp = ("--use-srtp=1", "--srtp-secure=1")
+    a, b = Phone("100", 440, srtp, tls=True), Phone("101", 1000, srtp, tls=True)
+
+    def cifrado(p, what):
+        m = p.mark()
+        p.cmd("dq")
+        p.wait(r"SRTP status: Active", 5, f"{p.ext}: SRTP ativo {what}", m)
+
+    try:
+        a.call("101")
+        b.answered()
+        wait_status(lambda c: len(c) == 2 and all(x["direct"] for x in c), 8, "mídia direta")
+        time.sleep(3)  # as chaves vão e voltam em até ~3 re-INVITEs por lado
+        cifrado(a, "na direta"), cifrado(b, "na direta")
+        rx0 = sum(x["rx"] for x in calls())
+        time.sleep(3)
+        assert sum(x["rx"] for x in calls()) - rx0 < 20, "RTP ainda passa pela placa"
+        a.cmd("H")
+        wait_status(lambda c: not any(x["direct"] for x in c), 8, "espera pelo PBX")
+        time.sleep(3)
+        a.cmd("v")
+        wait_status(lambda c: len(c) == 2 and all(x["direct"] for x in c), 8, "direta de novo")
+        time.sleep(4)
+        cifrado(a, "depois da espera"), cifrado(b, "depois da espera")
+        a.hangup()
+        b.wait(r"DISCONNECTED", 8)
+        time.sleep(1)
+    finally:
+        a.close(), b.close()
+    # tom certo antes da espera e no fim: chave errada vira ruído e o tom some
+    ta, tb = check(a.rec, 1000, 1, 6), check(b.rec, 440, 1, 6)
+    check(a.rec, 1000, -4.5, -1), check(b.rec, 440, -4.5, -1)
+    return f"SRTP ativo; 100 ouviu {ta}, 101 ouviu {tb}"
 
 
 failed = []

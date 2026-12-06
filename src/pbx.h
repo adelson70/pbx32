@@ -46,6 +46,13 @@ struct Leg {
   bool rePending = false, noDirect = false;
   uint32_t reAt = 0, reRetry = 0;
   int reFails = 0;
+  // SRTP em mídia direta (SDES): o PBX só repassa a chave de um telefone ao outro, e só se os dois estão em TLS
+  string crypto;          // última chave deste telefone ("SUITE inline:..."), mantida se ele parar de mandar
+  string toldCrypto;      // chave do outro anunciada a este telefone ("" = áudio sem cifra)
+  string reCrypto;        // o que o nosso re-INVITE em andamento anuncia
+  int offerTag = 0;       // etiqueta da suíte na última oferta deste telefone (a resposta repete)
+  int cryptoRounds = 0;   // re-INVITEs só por chave nova; passou do limite, segue sem cifra
+  bool noSrtp = false;
   MediaMode mode = M_NONE;
   App app = APP_NONE;
   std::vector<string> playlist;
@@ -144,11 +151,11 @@ private:
   string root_, ip_, secret_;
   uint16_t sipPort_ = 5060;
   int sipFd_ = -1;
-  // SIP/TLS: o telefone abre a conexão e o PBX a reusa para tudo que manda a ele (o telefone não escuta TLS).
+  // SIP por TCP e TLS: o telefone abre a conexão e o PBX a reusa para tudo que manda a ele (nunca liga de volta).
   struct Conn {
     int fd = -1;
-    struct TlsSession *tls = nullptr;
-    bool ready = false;      // handshake concluído
+    struct TlsSession *tls = nullptr;  // nulo = TCP sem cifra
+    bool ready = false;      // handshake concluído (TCP: sempre)
     Addr peer;
     string in, out;
     uint32_t since = 0, seen = 0;
@@ -156,16 +163,20 @@ private:
   };
   static const int MAX_CONNS = MAX_EXTS + 2;  // folga para o aparelho que reconecta antes de a antiga cair
   Conn conns_[MAX_CONNS];
-  int tlsFd_ = -1;
+  int tlsFd_ = -1, tcpFd_ = -1;
   uint16_t tlsPort_ = 0;
   string fingerprint_;
   void sipSend(const string &data, const Addr &to);
   void connRead(Conn &c);
   bool connUsed(const Conn &c) const;
-  Conn *connSlot(bool evict);
+  Conn *connSlot(bool evict, bool tls);
+  void connAccept(int lfd, bool tls);
   void connFlush(Conn &c);
   void connClose(Conn &c);
   void connTick(uint32_t now);
+  // o aparelho reconectou por outra conexão (TCP ou TLS): diálogos e transações pendentes passam para a nova
+  // (por valor: quem chama passa campos que o próprio laço altera)
+  void moveConn(Addr old, Addr now, const string &oldContact = "", const string &newContact = "");
   std::vector<Leg *> legs_;
   int nextLeg_ = 1;
   std::map<string, Registration> regs_;
@@ -205,12 +216,12 @@ private:
   void challenge(const SipMsg &req, const Addr &from, bool proxy, bool stale = false);
   bool authenticate(const SipMsg &req, const Addr &from, const string &user, bool proxy);
   string nonceFor(uint32_t window);
-  string contact(bool tls) const;
-  string via(const string &branch, bool tls) const;
+  string contact(Transport tp) const;
+  string via(const string &branch, Transport tp) const;
   string newBranch() const { return "z9hG4bK" + randhex(16); }
   string buildRequest(const string &method, const string &uri, const string &branch, const string &from,
                       const string &to, const string &callId, int cseq, const string &extra, const string &body,
-                      const char *ctype, bool tls);
+                      const char *ctype, Transport tp);
   void sendTx(const string &data, const Addr &to, const string &branch, const string &method, int leg);
   string inDialog(Leg &l, const string &method, const string &extra = "", const string &body = "",
                 const char *ctype = "application/sdp");
@@ -220,7 +231,8 @@ private:
   void sendAck(Leg &l, const SipMsg &resp, bool success);
   void sendInvite(Leg &l, const string &auth);
   void directTick(uint32_t now);
-  void sendReinvite(Leg &l, const Addr &to, int dtmfPt);
+  void sendReinvite(Leg &l, const Addr &to, int dtmfPt, const string &crypto);
+  void learnCrypto(Leg &l, const Sdp &s, bool offer);
   string identity(const string &user);  // "Nome" <sip:num@ip>, sem aspas nem controles no nome
   void onReinviteResponse(Leg &l, SipMsg &m);
   bool hasTx(const string &key) const;

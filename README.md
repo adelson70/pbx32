@@ -7,9 +7,9 @@ PBX SIP de um só cliente rodando num ESP32, para até **8 ramais**. Só para re
 - Painel: `https://pbx.local` (ou o IP que aparece na serial; o HTTP redireciona). Usuário `admin`; senha em
   `secrets.h` (`PBX_ADMIN_PASSWORD`). O certificado é próprio da placa (gerado no primeiro boot, guardado em
   `/littlefs/tls.*`): o navegador avisa na primeira vez.
-- Telefone SIP: servidor = IP da placa, porta 5061 **TLS** (ou 5060 UDP), usuário = número do ramal, senha na
+- Telefone SIP: servidor = IP da placa, porta 5061 **TLS** (ou 5060 UDP ou TCP), usuário = número do ramal, senha na
   tela Ramais. Codec G.711 (PCMU ou PCMA); DTMF RFC 2833 ou SIP INFO. Em Ajustes, "Ramais só por SIP/TLS"
-  recusa ramal por UDP (403); o tronco segue em UDP.
+  recusa ramal por UDP ou TCP (403); o tronco segue em UDP.
 
 Reserve o IP da placa no roteador para os telefones não perderem o servidor.
 
@@ -111,7 +111,7 @@ Detalhes e ressalvas em `DESENVOLVIMENTO.md`.
 
 ## Limites
 
-Sem SRTP (o áudio segue em claro; ver PENDENCIAS), SIP por TCP sem TLS, presença/BLF, vídeo, Opus ou correio de voz. Um aparelho por ramal. Até 8 ramais,
+SRTP só em mídia direta entre dois ramais por TLS (o resto do áudio segue em claro; ver PENDENCIAS); sem presença/BLF, vídeo, Opus ou correio de voz. Um aparelho por ramal. Até 8 ramais,
 16 grupos, 8 filas, 8 URAs, 32 canais de áudio. Testado com pjsua (PJSIP 2.18, a versão do softphone Echo);
 nenhum aparelho físico ainda.
 O que falta e o plano: [PENDENCIAS.md](PENDENCIAS.md).

@@ -53,7 +53,7 @@ def pump(timeout=0.02):
     ready, _, _ = select.select(list(socks), [], [], timeout)
     for s in ready:
         ua, call = socks[s]
-        if ua.tls and not call:
+        if ua.stream and not call:
             ua.read_stream()
             continue
         data, addr = s.recvfrom(4096)
@@ -82,10 +82,15 @@ def wait(pred, timeout=5, what="evento"):
 
 class UA:
     """tls=True: SIP/TLS por uma conexão TCP com o servidor (server = porta TLS), como um telefone de verdade:
-    tudo o que o PBX manda a este ramal chega pela mesma conexão."""
-    def __init__(self, user, password, server, local_ip, realm_user=None, tls=False):
+    tudo o que o PBX manda a este ramal chega pela mesma conexão. tcp=True: o mesmo, sem cifra."""
+    def __init__(self, user, password, server, local_ip, realm_user=None, tls=False, tcp=False):
         self.user, self.password, self.server, self.ip, self.tls = user, password, server, local_ip, tls
-        if tls:
+        self.stream, self.proto = tls or tcp, "TLS" if tls else "TCP" if tcp else "UDP"
+        if tcp:
+            self.sock = socket.create_connection(server, 5, source_address=(local_ip, 0))
+            self.sock.setblocking(False)
+            self.buf, self.pongs, self.closed = b"", 0, False
+        elif tls:
             ctx = ssl.create_default_context()
             ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # certificado autoassinado do PBX
             raw = socket.create_connection(server, 5, source_address=(local_ip, 0))
@@ -98,6 +103,9 @@ class UA:
             self.sock.bind((local_ip, 0))
         self.port = self.sock.getsockname()[1]
         self.inbox, self.calls, self.notifies, self.seen = [], [], [], {}
+        # SRTP (SDES) como o PJSIP opcional: oferece a chave sempre; responde com ela só a oferta que trouxe uma.
+        # srtp_rekey: chave nova a cada resposta (não converge)
+        self.srtp_key, self.srtp_rekey = None, False
         UAS.append(self)
 
     def read_stream(self):
@@ -113,7 +121,7 @@ class UA:
                 UAS.remove(self)
                 return
             self.buf += data
-            if not self.sock.pending():
+            if not (self.tls and self.sock.pending()):
                 break
         while True:
             lead = len(self.buf) - len(self.buf.lstrip(b"\r\n"))
@@ -139,10 +147,10 @@ class UA:
 
     @property
     def contact(self):
-        return f"<sip:{self.user}@{self.ip}:{self.port};transport=tls>" if self.tls else f"<sip:{self.user}@{self.ip}:{self.port}>"
+        return f"<sip:{self.user}@{self.ip}:{self.port}" + (f";transport={self.proto.lower()}>" if self.stream else ">")
 
     def send(self, text, addr=None):
-        if not self.tls:
+        if not self.stream:
             return self.sock.sendto(text.encode(), addr or self.server)
         data = text.encode()
         while data:
@@ -169,6 +177,9 @@ class UA:
                 if m.method == "INVITE":
                     call.read_sdp(m.body)
                     call.reinvites.append(call.remote_rtp)
+                    call.offers.append(call.remote_crypto)
+                    if call.key and call.remote_crypto and self.srtp_rekey:
+                        call.key = rnd() + rnd()
                     call.acks_to_skip.add(m.h("cseq").split()[0])
                     self.reply(m, 200, "OK", body=call.sdp(), extra=f"Contact: {self.contact}\r\n")
                 else:
@@ -210,7 +221,7 @@ class UA:
 
     def request(self, method, uri, frm, to, callid, cseq, extra="", body="", ctype="application/sdp", branch=None):
         branch = branch or "z9hG4bK" + rnd()
-        text = (f"{method} {uri} SIP/2.0\r\nVia: SIP/2.0/{'TLS' if self.tls else 'UDP'} {self.ip}:{self.port};branch={branch};rport\r\n"
+        text = (f"{method} {uri} SIP/2.0\r\nVia: SIP/2.0/{self.proto} {self.ip}:{self.port};branch={branch};rport\r\n"
                 f"Max-Forwards: 70\r\nFrom: {frm}\r\nTo: {to}\r\nCall-ID: {callid}\r\nCSeq: {cseq} {method}\r\n{extra}")
         if body:
             text += f"Content-Type: {ctype}\r\n"
@@ -262,19 +273,27 @@ class Call:
         self.seq, self.ts, self.ssrc = random.randrange(60000), random.randrange(1 << 30), random.getrandbits(32)
         self.remote_rtp = None
         self.reinvites, self.acks_to_skip = [], set()
+        self.key, self.remote_crypto, self.remote_tag, self.offers = ua.srtp_key, None, None, []
         ua.calls.append(self)
 
-    def sdp(self, direction="sendrecv"):
+    def sdp(self, direction="sendrecv", offer=False):
         names = {0: "PCMU", 8: "PCMA"}
         port = self.rtp.getsockname()[1]
         return (f"v=0\r\no=t 1 1 IN IP4 {self.ua.ip}\r\ns=t\r\nc=IN IP4 {self.ua.ip}\r\nt=0 0\r\n"
                 f"m=audio {port} RTP/AVP {self.codec} 101\r\na=rtpmap:{self.codec} {names[self.codec]}/8000\r\n"
-                f"a=rtpmap:101 telephone-event/8000\r\na={direction}\r\n")
+                f"a=rtpmap:101 telephone-event/8000\r\na={direction}\r\n" + self.crypto_line(offer))
+
+    def crypto_line(self, offer):
+        if not self.key or (not offer and not self.remote_crypto):
+            return ""
+        return f"a=crypto:{1 if offer else self.remote_tag} AES_CM_128_HMAC_SHA1_80 inline:{self.key}\r\n"
 
     def read_sdp(self, body):
         ip = re.search(r"c=IN IP4 (\S+)", body).group(1)
         m = re.search(r"m=audio (\d+) RTP/AVP ([\d ]+)", body)
         self.remote_rtp = (ip, int(m.group(1)))
+        c = re.search(r"a=crypto:(\d+) (\S+ \S+)", body)
+        self.remote_crypto, self.remote_tag = (c.group(2), c.group(1)) if c else (None, None)
         offered = [int(x) for x in m.group(2).split()]
         if self.codec not in offered:
             self.codec = offered[0]
@@ -286,7 +305,7 @@ class Call:
         self.direction = direction
         extra = f"Contact: {self.ua.contact}\r\n{auth}"
         self.branch = self.ua.request("INVITE", self.uri, self.local, self.remote, self.callid, self.cseq, extra,
-                                      self.sdp(direction))
+                                      self.sdp(direction, offer=True))
 
     def handle_challenge(self):
         """Responde ao 407 já na discagem; o resto fica na fila."""
@@ -364,7 +383,7 @@ class Call:
                               m.h("cseq") == f"{self.cseq} {method}", what=f"resposta de {method}")
 
     def hold(self, on=True):
-        r = self.in_dialog("INVITE", body=self.sdp("sendonly" if on else "sendrecv"))
+        r = self.in_dialog("INVITE", body=self.sdp("sendonly" if on else "sendrecv", offer=True))
         assert r.status == 200, r
         self.read_sdp(r.body)
         self.ua.request("ACK", self.target, self.local, self.remote, self.callid, self.cseq)

@@ -36,8 +36,8 @@ Grafo do código: `graphify-out/` (`graphify explain "Pbx"`; atualizar com `grap
 ## Comandos
 
 ```sh
-make test                    # build de PC + 41 testes (portas 15060/18080 e TLS +1; PBX_NO_TLS=1 sem TLS)
-python3 test/pjsua_test.py [--device IP]   # 5 cenários com pjsua real (PJSIP 2.18; antes: tools/build_pjsua.sh)
+make test                    # build de PC + 48 testes (portas 15060/18080 e TLS +1; PBX_NO_TLS=1 sem TLS)
+python3 test/pjsua_test.py [--device IP]   # 7 cenários com pjsua real (PJSIP 2.18; antes: tools/build_pjsua.sh)
 make flash                   # grava firmware (a serial falha às vezes: repetir)
 make fs                      # regrava dados: APAGA configuração e áudios enviados da placa
 make monitor                 # serial 115200
@@ -67,12 +67,16 @@ Na placa, `fila_espera_distribui_em_rodizio` e `fila_cheia_espera_atendente_livr
 - `MIN_HEAP` (40000) recusa chamada nova com 503; sem isso a placa aborta por falta de memória.
 - O firmware usa o SDK recompilado (`tools/sdk/build_sdk.sh` → `~/esp/pbx32-sdk`, ajustes em
   `tools/sdk/defconfig.pbx32`); `make firmware SDK=` usa o original. No original o TLS não cabe (buffers fixos de 16 KB).
-- No máximo 24 sockets (SIP UDP e TLS, conexões TLS, HTTP/HTTPS, clientes web, mDNS); RTP não usa sockets.
+- No máximo 24 sockets (SIP UDP, TCP e TLS, até 10 conexões SIP, HTTP/HTTPS, clientes web, mDNS); RTP não usa sockets.
 - Nunca `CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA`: libera certificado e chave depois do 1º handshake e todos os
   seguintes falham (`handshake failure`). Já aconteceu em 2026-12-06.
 - TLS: escrita interrompida (`WANT_WRITE`) repete com o mesmo tamanho (`Conn::wlen`); poucos handshakes por vez
   (um por IP); conexão sem ramal registrado fecha em 20 s; `plat_tls_free` manda close_notify (sem ele o cliente
   descarta a sessão e todo pedido do painel custava ~0,5 s de CPU).
+- `Addr::tp` diz o transporte: `tls()` é "cifrado" (só ele leva chave SRTP e passa no `tls_only`), `stream()` é
+  "conexão" (TCP ou TLS). Não trocar um pelo outro. SIP por TCP (5060) divide as vagas com o TLS, com no máximo 4
+  conexões sem ramal, e nunca tira uma TLS. Ramal em UDP pode mandar mensagem grande por TCP (RFC 3261 18.1.1, o
+  PJSIP faz): no mesmo diálogo UDP e TCP se misturam, TLS não.
 - A fila UDP do socket SIP guarda 16 pacotes (`CONFIG_LWIP_UDP_RECVMBOX_SIZE=16`; eram 6 no SDK original):
   nada de rajadas. `directTick` manda no máximo 2 re-INVITE/OPTIONS a cada 250 ms (sem isso o 32º INVITE se perdia).
 - Nunca enviar RTP a um telefone em mídia direta (nem com re-INVITE pendente): o pjsua aprende o endereço de
@@ -131,8 +135,12 @@ Visualizador SSE aberto ~2 h: 7 reinícios, todos gravações de firmware (motiv
 - Painel em HTTPS com certificado autoassinado (o navegador avisa); o HTTP só serve `/prov/` e redireciona o resto
   (302). Um navegador com Basic em cache manda a senha uma vez em HTTP antes do redirecionamento. Não expor à internet.
 - SIP/TLS: o Echo fixa o certificado pelo QR. Telefones de terceiros normalmente não conferem certificado
-  autoassinado. Telefone que reconecta por outra porta no meio de uma chamada: o PBX ainda manda BYE/re-INVITE à
-  conexão antiga (perdidos); a chamada cai pelo tempo.
+  autoassinado. Telefone que reconecta por outra porta no meio de uma chamada: `moveConn` leva diálogos, transações
+  e registro para a conexão nova (no REGISTER ou no primeiro pedido dentro do diálogo). Diálogo aberto por TLS não
+  aceita pedido por UDP ou TCP, nem o contrário.
+- SRTP só em mídia direta e só com os dois ramais em TLS: o PBX repassa `a=crypto` e conhece as chaves. A resposta
+  do telefone pode trazer chave nova, então `directTick` repete o re-INVITE até os dois terem a chave atual
+  (`toldCrypto`); depois de 4 rodadas só de chave, segue direto sem cifra (`noSrtp`).
 - `/prov/TOKEN` (login do Echo por QR) responde sem a senha do painel, uma vez só (5 min, até 4 ativos, só na RAM),
   com a conta cifrada em AES-128-GCM pela chave do QR. O painel em HTTP transmite token e chave ao navegador:
   quem ouvir o carregamento do painel (que já expõe a senha de admin no Basic) consegue a conta.

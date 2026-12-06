@@ -88,8 +88,8 @@ def set_config(extra_lines=(), ext=None, ring=None):
     assert code == 200, text
 
 
-def phone(num, register=True, tls=False):
-    u = UA(num, PASS[num], (HOST, TLS_SIP_PORT if tls else SIP_PORT), LOCAL, tls=tls)
+def phone(num, register=True, tls=False, tcp=False):
+    u = UA(num, PASS[num], (HOST, TLS_SIP_PORT if tls else SIP_PORT), LOCAL, tls=tls, tcp=tcp)
     if register:
         u.register()
     return u
@@ -194,7 +194,16 @@ def online(num):
 def tls_registro_chamada_e_keepalive():
     if not BASE.startswith("https"):
         return print("  (sem TLS neste PBX)")
-    a, b = phone("100", tls=True), phone("101")
+    registro_chamada_e_keepalive(tls=True)
+
+
+@test
+def tcp_registro_chamada_e_keepalive():
+    registro_chamada_e_keepalive(tcp=True)
+
+
+def registro_chamada_e_keepalive(**kind):
+    a, b = phone("100", **kind), phone("101")
     assert online("100")
     ca, cb = connect(b, a)        # o INVITE chega ao 100 pela conexão que ele abriu
     two_way(ca, cb)
@@ -211,6 +220,144 @@ def tls_registro_chamada_e_keepalive():
     a.close()                     # conexão caiu: aparece desconectado na hora
     wait(lambda: not online("100"), 3, "100 desconectado")
     b.register(expires=0)
+
+
+@test
+def tls_reconecta_no_meio_da_chamada():
+    if BASE.startswith("https"):
+        reconecta_no_meio_da_chamada(tls=True)
+
+
+@test
+def tcp_reconecta_no_meio_da_chamada():
+    reconecta_no_meio_da_chamada(tcp=True)
+
+
+def reconecta_no_meio_da_chamada(**kind):
+    # O telefone abre outra conexão (outra porta) durante a chamada: BYE e re-INVITE vão pela nova.
+    a, b = phone("100", **kind), phone("101")
+    ca, cb = connect(b, a)
+    a2 = phone("100", **kind)     # registra de novo pela conexão nova; a antiga cai
+    a.calls.remove(cb)            # close() fecharia o RTP da chamada
+    a.close()
+    cb.ua = a2
+    a2.calls.append(cb)
+    two_way(ca, cb)
+    ca.bye()
+    cb.expect_bye()               # chega pela conexão nova
+    idle()
+    cc, cd = connect(b, a2)
+    a3 = phone("100", register=False, **kind)  # reconecta e fala antes de registrar
+    a2.calls.remove(cd)
+    a2.close()
+    cd.ua = a3
+    a3.calls.append(cd)
+    cd.bye()
+    cc.expect_bye()
+    idle()
+    cc, cd = connect(b, a3)       # o PBX continua alcançando o 100 pela conexão que sobrou
+    cc.bye()
+    cd.expect_bye()
+    idle()
+    a3.register(expires=0)
+    a3.close()
+    b.register(expires=0)
+
+
+@test
+def ramal_udp_manda_mensagem_grande_por_tcp():
+    # RFC 3261 18.1.1 (PJSIP faz isso acima de 1300 bytes): o INVITE vem por TCP e o resto do diálogo por UDP.
+    def to_udp(call):
+        call.ua.calls.remove(call)
+        call.ua = u
+        u.calls.append(call)
+    u, b = phone("100"), phone("101")
+    t = phone("100", register=False, tcp=True)
+    ca, cb = connect(t, b)
+    run_for(1)
+    to_udp(ca)
+    ca.hold()                     # re-INVITE por UDP: a resposta volta por UDP
+    ca.hold(False)
+    two_way(ca, cb)
+    cb.bye()
+    ca.expect_bye()
+    idle()
+    ca, cb = connect(t, b)        # a conexão cai no meio: o PBX volta ao endereço UDP do registro
+    run_for(1)
+    to_udp(ca)
+    t.close()
+    run_for(0.3)
+    assert online("100")
+    cb.bye()
+    ca.expect_bye()
+    idle()
+    # conexão TCP com o mesmo IP:porta do registro UDP é outra origem: cair não derruba o ramal
+    s = socket.create_connection((HOST, SIP_PORT), 5, source_address=(LOCAL, u.port))
+    run_for(0.3)
+    s.close()
+    run_for(0.3)
+    assert online("100")
+    u.register(expires=0)
+    b.register(expires=0)
+
+
+@test
+def tcp_conexoes_sem_ramal_e_lixo():
+    # Conexões TCP paradas não ocupam as vagas do TLS nem impedem o próximo telefone TCP; o que não é SIP fecha já.
+    tls = BASE.startswith("https")
+    idle_ = []
+    try:
+        if tls:
+            first = CTX.wrap_socket(socket.create_connection((HOST, TLS_SIP_PORT), 5))
+            idle_.append(first)
+        for _ in range(12):
+            idle_.append(socket.create_connection((HOST, SIP_PORT), 5))
+            run_for(0.05)
+        t = phone("102", tcp=True)
+        assert online("102")
+        if tls:
+            first.settimeout(0.5)
+            try:
+                assert first.recv(1), "TCP derrubou uma conexão TLS"
+            except TimeoutError:
+                pass
+            x = phone("103" if "103" in PASS else "101", tls=True)
+            x.register(expires=0)
+            x.close()
+        t.register(expires=0)
+        t.close()
+        g = socket.create_connection((HOST, SIP_PORT), 5)  # telefone tentando TLS na porta sem cifra
+        idle_.append(g)
+        t0 = time.time()
+        try:
+            CTX.wrap_socket(g)
+            raise AssertionError("TLS na porta TCP")
+        except OSError:
+            assert time.time() - t0 < 3, "demorou a fechar"
+    finally:
+        for s in idle_:
+            s.close()
+
+
+@test
+def dialogo_tls_recusa_tcp():
+    if not BASE.startswith("https"):
+        return
+    a, b = phone("100", tls=True), phone("101")
+    ca, cb = connect(a, b)
+    t = phone("100", register=False, tcp=True)
+    a.calls.remove(ca)
+    ca.ua = t
+    t.calls.append(ca)
+    assert ca.in_dialog("BYE").status == 403
+    t.calls.remove(ca)
+    ca.ua = a
+    a.calls.append(ca)
+    two_way(ca, cb)
+    ca.bye()
+    cb.expect_bye()
+    idle()
+    t.close()
 
 
 @test
@@ -260,6 +407,7 @@ def so_tls_recusa_udp():
         return
     set_config(["tls_only=1"])
     try:
+        UA("100", PASS["100"], (HOST, SIP_PORT), LOCAL, tcp=True).register(expect=403)
         u = UA("100", PASS["100"], (HOST, SIP_PORT), LOCAL)
         u.register(expect=403)
         for method in ("OPTIONS", "MESSAGE"):  # nada de ramal por UDP, nem fora do REGISTER/INVITE
@@ -687,6 +835,53 @@ def midia_direta_entre_ramais():
     ca, cb = connect(a, b)
     run_for(1.6)
     assert not ca.reinvites and not cb.reinvites
+    two_way(ca, cb)
+    ca.bye(); cb.expect_bye()
+    idle()
+
+
+@test
+def srtp_em_midia_direta_so_com_tls():
+    # O PBX repassa a chave SDES de um telefone ao outro (não cifra nada); só com os dois em TLS.
+    if not BASE.startswith("https"):
+        return
+    port = lambda call: call.rtp.getsockname()[1]
+    direct = lambda x, y: x.remote_rtp[1] == port(y) and y.remote_rtp[1] == port(x)
+    knows = lambda x, y: x.remote_crypto == f"AES_CM_128_HMAC_SHA1_80 inline:{y.key}"
+    a, b, c = phone("100", tls=True), phone("101", tls=True), phone("102")
+    for u, k in ((a, "A"), (b, "B"), (c, "C")):
+        u.srtp_key = k * 40
+    ca, cb = connect(a, b)
+    wait(lambda: direct(ca, cb) and knows(ca, cb) and knows(cb, ca), 10, "direta com as chaves trocadas")
+    n = len(ca.reinvites) + len(cb.reinvites)
+    run_for(2)
+    assert len(ca.reinvites) + len(cb.reinvites) == n, "renegociação não parou"
+    assert n <= 6, f"{n} re-INVITEs para trocar as chaves"
+    ca.hold()                     # volta ao PBX: sem cifra
+    wait(lambda: cb.remote_rtp[1] != port(ca) and cb.remote_crypto is None, 6, "volta ao PBX sem chave")
+    ca.hold(False)
+    wait(lambda: direct(ca, cb) and knows(ca, cb) and knows(cb, ca), 10, "direta e cifrada de novo")
+    ca.bye(); cb.expect_bye()
+    idle()
+    # um lado em UDP ou TCP: a chave iria às claras, então nenhuma oferta leva a=crypto
+    t = phone("103" if "103" in PASS else "102", tcp=True)
+    t.srtp_key = "D" * 40
+    for other in (c, t):
+        ca, cc = connect(a, other)
+        wait(lambda: direct(ca, cc), 6, f"direta TLS-{other.proto}")
+        run_for(1)
+        assert not any(ca.offers + cc.offers) and ca.remote_crypto is None and cc.remote_crypto is None
+        ca.bye(); cc.expect_bye()
+        idle()
+    # telefones que trocam a chave a cada resposta (com um só, converge): o PBX desiste da cifra e a
+    # chamada segue direta
+    a.srtp_rekey = b.srtp_rekey = True
+    ca, cb = connect(a, b)
+    wait(lambda: direct(ca, cb) and cb.offers and cb.offers[-1] is None and ca.offers and ca.offers[-1] is None,
+         15, "direta sem cifra depois do limite")
+    n = len(ca.reinvites) + len(cb.reinvites)
+    run_for(2)
+    assert len(ca.reinvites) + len(cb.reinvites) == n
     two_way(ca, cb)
     ca.bye(); cb.expect_bye()
     idle()

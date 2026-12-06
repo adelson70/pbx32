@@ -34,7 +34,12 @@ struct Sdp {
   int codec = -1;   // 0 = PCMU, 8 = PCMA (primeiro suportado)
   int dtmfPt = -1;  // telephone-event/8000
   bool hold = false; // o lado remoto não quer receber áudio
+  // SRTP (SDES): a linha a=crypto da suíte AES_CM_128_HMAC_SHA1_80, sem a etiqueta ("SUITE inline:CHAVE...").
+  // É a chave com que este telefone cifra o que envia. Vazio = não ofereceu.
+  string crypto;
+  int cryptoTag = 0;
 };
 Sdp parseSdp(const string &body);
 string buildSdp(const string &ip, int port, int codec, int dtmfPt, const char *direction, uint32_t sessId, uint32_t ver,
-                int ptime = 20, const string &connIp = "");  // connIp: mídia em outro endereço
+                int ptime = 20, const string &connIp = "",  // connIp: mídia em outro endereço
+                const string &crypto = "");  // crypto: "ETIQUETA SUITE inline:..." (SRTP em mídia direta)

@@ -3,7 +3,7 @@
 Registrado em 2026-12-04, a fazer depois. Vem de leitura do código; nada aqui foi capturado na rede.
 Estimativas estão marcadas como tal.
 
-## 1. TLS e cifragem — SIP/TLS e HTTPS feitos em 2026-12-06; SRTP não
+## 1. TLS e cifragem — SIP/TLS, HTTPS e SRTP em mídia direta feitos em 2026-12-06
 
 Não há decisão registrada de deixar de fora: o projeto priorizou leveza e uso só na rede local.
 
@@ -41,13 +41,32 @@ exigem recompilar o SDK e ainda ficaria apertado.
       HTTPS com eventos ~7 KB; sobram ~77 KB acima de `MIN_HEAP`. Handshake completo ~0,5 s; retomado ~15 ms.
       Capacidade com TLS no ar: 8 chamadas pela placa com 0,04 % de perda, p99 29 ms.
 - [x] **1. HTTPS no painel** (porta 443; HTTP redireciona, menos `/prov/`). Certificado próprio gera aviso.
-- [ ] **2. SRTP em mídia direta.** A placa só repassa as chaves entre os ramais (SDP). Chamadas que passam
-      pela placa (URA, fila, conferência, música, transcodificação) exigiriam a placa cifrar.
+- [x] **2. SRTP em mídia direta** (2026-12-06, decisão do dono: só aí). A placa repassa a chave SDES (`a=crypto`,
+      `AES_CM_128_HMAC_SHA1_80`) de um telefone ao outro, só com os dois em TLS; com um em UDP, nada de chave.
+      Testado no PC e na placa com pjsua por TLS (SRTP ativo dos dois lados, com espera e retomada) e
+      entre pjsua e o Echo no celular (S23 FE): SRTP ativo nos dois ~1,5 s depois de atender, sem perdas.
+      Sem cifra: os primeiros segundos, o que passa pela placa (URA, fila, conferência, música, espera,
+      transcodificação, tronco) e chamadas com telefone em UDP ou TCP.
 - [x] **3. SIP sobre TLS** (porta 5061, 8 ramais; `tls_only=1` recusa ramal por UDP). O Echo entra por TLS pelo QR
       e fixa o certificado (testado no PC: certificado errado não chega a mandar REGISTER).
-- [ ] Echo no Android com TLS: o PJSIP do Android estava sem TLS (mbedTLS num caminho antigo); recompilado em
-      2026-12-06, falta testar no celular (QR, registro TLS e certificado errado).
-- [ ] Decidir se `tls_only` fica ligado na placa (hoje desligado: telefones de terceiros podem seguir em UDP).
+- [x] Echo no Android com TLS (2026-12-06, S23 FE): login por QR, registro TLS e certificado fixado igual ao da placa.
+- [ ] Certificado errado no celular (recusa testada só no PC).
+- [ ] Ouvir uma chamada cifrada no celular: foram conferidos a cifra e os pacotes, não o som (a gravação saiu vazia).
+- [ ] Chamada entre dois Echos por TLS (os dois preferem PCMA; espera-se direta e cifrada).
+- [ ] Recompilar e instalar o Echo no PC com o login automático (no celular está o APK de depuração de 2026-12-06).
+- [ ] Codecs diferentes derrubam a cifra: a placa oferece PCMU e PCMA ao chamado sem olhar o codec de quem liga.
+      pjsua (PCMU) -> Echo (PCMA): a placa converte, sem mídia direta e sem SRTP. Com os dois em PCMA, cifrou.
+      Ideia: oferecer ao chamado só o codec de quem liga (`sendInvite`) e, se ele recusar (488), repetir com os dois.
+      Aguarda decisão do dono.
+- [x] `tls_only`: decisão do dono (2026-12-06), TLS primeiro e os outros transportes como alternativa. Fica
+      desligado. O login do Echo (QR e manual em "Automático") tenta TLS, UDP e TCP, e só troca se
+      a conexão falhar; certificado que não é o fixado ou senha recusada não caem. Quem bloquear a porta 5061 força o UDP (custo da alternativa). A conta que
+      caiu para UDP fica em UDP até o próximo login. No login manual sem QR anterior o TLS cifra, mas não confere o
+      certificado. Testado pela tela real no Chrome com o motor do Echo e o PBX no PC (11 casos).
+- [x] SIP por TCP sem TLS na porta 5060 (2026-12-06), testado na placa com telefone simulado e pjsua. O PBX não
+      liga de volta: telefone TCP que fecha a conexão fica inalcançável até reconectar.
+- [ ] Echo: com a porta TLS recusada na hora, às vezes o núcleo não avisa o erro e a troca leva 15 s em vez de 1 s
+      (visto em 3 de ~20 logins pela tela, com o PBX no mesmo PC; 0 de 280 com o `echo_cli` sozinho). Causa não achada.
 - [ ] Limite: quem abre muitas conexões TLS na LAN ainda pode atrasar a entrada de telefones (handshake limitado
       a 2 por vez, um por IP; conexão sem ramal sai em 20 s ou quando falta vaga).
 

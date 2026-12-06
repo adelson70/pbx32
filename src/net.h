@@ -23,13 +23,18 @@
 #define MSG_NOSIGNAL 0
 #endif
 
+// Transporte SIP. TCP e TLS respondem pela conexão que o telefone abriu.
+enum Transport : uint8_t { TP_UDP, TP_TCP, TP_TLS };
+
 struct Addr {
   uint32_t ip = 0;   // ordem de rede
   uint16_t port = 0; // ordem do host
-  bool tls = false;  // SIP: veio (e responde) pela conexão TLS deste ip:porta
+  Transport tp = TP_UDP;
+  bool tls() const { return tp == TP_TLS; }     // cifrado: só ele leva chave SRTP e passa no tls_only
+  bool stream() const { return tp != TP_UDP; }  // conexão (TCP ou TLS)
   bool valid() const { return ip && port; }
-  // o transporte conta: um UDP forjado com o IP:porta de uma conexão TLS não é a mesma origem
-  bool operator==(const Addr &o) const { return ip == o.ip && port == o.port && tls == o.tls; }
+  // o transporte conta: um UDP forjado com o IP:porta de uma conexão não é a mesma origem
+  bool operator==(const Addr &o) const { return ip == o.ip && port == o.port && tp == o.tp; }
   sockaddr_in sa() const {
     sockaddr_in s;
     memset(&s, 0, sizeof s);

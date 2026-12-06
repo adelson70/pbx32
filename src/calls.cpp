@@ -26,6 +26,8 @@ void Pbx::bridge(Leg &a, Leg &b) {
   a.peer = b.id;
   b.peer = a.id;
   a.lastRtp = b.lastRtp = a.bridgedAt = b.bridgedAt = plat_ms();
+  a.noSrtp = b.noSrtp = false;  // outro par: a troca de chaves recomeça
+  a.cryptoRounds = b.cryptoRounds = 0;
 }
 
 void Pbx::unbridge(Leg &l) {
@@ -72,7 +74,7 @@ void Pbx::hangup(Leg &l, int code) {
     l.owner = 0;
     if (l.gotProvisional) {
       string req = buildRequest("CANCEL", l.inviteUri, l.branch, l.localHdr, l.remoteHdr, l.callId, l.cseq, "", "", "",
-                                l.addr.tls);
+                                l.addr.tp);
       sendTx(req, l.addr, l.branch, "CANCEL", l.id);
     }
     closeMedia(l);
@@ -298,6 +300,7 @@ void Pbx::childAnswered(Leg &c, SipMsg &m) {
   c.codec = s.codec;
   c.dtmfPt = s.dtmfPt;
   c.held = s.hold;
+  learnCrypto(c, s, false);
   c.lastRtp = plat_ms();
   string().swap(c.inviteUri);  // só servia para CANCEL e ACK de falha
   cancelChildren(*a, c.id);

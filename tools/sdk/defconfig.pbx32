@@ -6,7 +6,7 @@ CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 # Não usar DYNAMIC_FREE_CONFIG_DATA: libera certificado e chave depois do 1º handshake (servidor fica sem eles).
 # CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA is not set
 # CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set
-# Sockets: 8 conexões SIP/TLS + 2 escutas SIP + HTTP/HTTPS + clientes do painel + mDNS.
+# Sockets: 10 conexões SIP (TCP ou TLS) + 3 sockets SIP + HTTP/HTTPS + clientes do painel + mDNS.
 CONFIG_LWIP_MAX_SOCKETS=24
 CONFIG_LWIP_MAX_ACTIVE_TCP=24
 # Fila do socket SIP UDP: aguenta rajadas (era 6).
