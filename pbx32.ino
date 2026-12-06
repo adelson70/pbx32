@@ -35,6 +35,11 @@ bool plat_aes128_gcm(const uint8_t *key, const uint8_t *iv12, const string &aad,
   return ok;
 }
 uint32_t plat_stack_free() { return uxTaskGetStackHighWaterMark(nullptr); }
+const char *plat_device_id() {
+  static char id[17];
+  if (!id[0]) snprintf(id, sizeof id, "%012llx", (unsigned long long)ESP.getEfuseMac());
+  return id;
+}
 const char *plat_reset_reason() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "energia";

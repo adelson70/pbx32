@@ -293,7 +293,16 @@ bool Pbx::authenticate(const SipMsg &req, const Addr &from, const string &user, 
 // ---------- entrada ----------
 void Pbx::onPacket(const char *data, size_t len, const Addr &from) {
   SipMsg m;
-  if (!m.parse(data, len)) return; // inclui keep-alives CRLF
+  bool sip = m.parse(data, len);
+  bool crlf = !sip && len && len <= 4 && data[0] == '\r';  // keep-alive (RFC 5626)
+  if (!sip && !crlf) return;
+  for (auto &r : regs_)
+    if (r.second.addr == from) {
+      r.second.seenAt = plat_ms();
+      r.second.lost = false;
+      r.second.keepAlive |= crlf;
+    }
+  if (!sip) return;
   if (m.isRequest) onRequest(m, from);
   else onResponse(m, from);
 }
@@ -416,24 +425,30 @@ void Pbx::onRegister(SipMsg &m, const Addr &from) {
   string extra;
   if (!c.empty()) {
     if (secs <= 0) {
-      regs_.erase(user);
-      logf("ramal %s saiu", user.c_str());
+      // o ramal pode já estar em outro aparelho: a saída do antigo não derruba o novo
+      auto it = regs_.find(user);
+      if (it != regs_.end() && (c == "*" || it->second.addr == from || it->second.contact == uriOf(c))) {
+        regs_.erase(it);
+        logf("ramal %s saiu", user.c_str());
+      }
     } else if (c != "*") {
       secs = secs < 60 ? 60 : secs > 3600 ? 3600 : secs;
-      // quem já está registrado deste IP pode renovar; outro ramal no mesmo aparelho, não
-      auto mine = regs_.find(user);
-      if (cfg.onePerDevice && (mine == regs_.end() || mine->second.addr.ip != from.ip))
-        for (auto &o : regs_)
-          if (o.first != user && o.second.addr.ip == from.ip) {
-            logf("ramal %s recusado: %s já usa o ramal %s", user.c_str(), from.ipStr().c_str(), o.first.c_str());
-            respond(m, from, 403, "Aparelho ja usa outro ramal");
-            return;
-          }
+      // um ramal por aparelho: o último registro deste IP vale e derruba o anterior
+      for (auto o = regs_.begin(); cfg.onePerDevice && o != regs_.end();) {
+        if (o->first != user && o->second.addr.ip == from.ip) {
+          logf("ramal %s substituído pelo %s em %s", o->first.c_str(), user.c_str(), from.ipStr().c_str());
+          o = regs_.erase(o);
+        } else
+          ++o;
+      }
       bool isNew = !regs_.count(user) || !(regs_[user].addr == from);
       Registration &r = regs_[user];
+      if (!(r.addr == from)) r.keepAlive = false;  // outro aparelho: pode não mandar
       r.addr = from;
       r.contact = uriOf(c);
       r.expiresAt = plat_ms() + secs * 1000;
+      r.seenAt = plat_ms();
+      r.lost = false;
       extra = "Contact: <" + r.contact + fmt(">;expires=%ld\r\n", secs) + fmt("Expires: %ld\r\n", secs);
       if (isNew) logf("ramal %s registrado em %s:%u", user.c_str(), from.ipStr().c_str(), from.port);
       respond(m, from, 200, "OK", "", extra);
@@ -942,7 +957,10 @@ void Pbx::tick() {
       i++;
   }
   for (auto it = regs_.begin(); it != regs_.end();) {
-    if ((int32_t)(now - it->second.expiresAt) >= 0) it = regs_.erase(it);
+    Registration &r = it->second;
+    // 3 keep-alives de 15 s perdidos
+    if (r.keepAlive && (int32_t)(now - r.seenAt) > 50000) r.lost = true;
+    if ((int32_t)(now - r.expiresAt) >= 0) it = regs_.erase(it);
     else ++it;
   }
   if (fails_.size() > 32) fails_.clear();
@@ -996,9 +1014,10 @@ void Pbx::statusJson(Chunks &s) {
     }
     static const char *callName[] = {"", "em chamada", "chamando", "tocando"};
     s += first ? "" : ",";
+    bool online = it != regs_.end() && !it->second.lost;
     s += string("{\"num\":") + jsonStr(e.num) + ",\"name\":" + jsonStr(e.name) +
-         ",\"online\":" + (it != regs_.end() ? "true" : "false") + ",\"call\":\"" + callName[call] + "\"" +
-         ",\"from\":" + jsonStr(it != regs_.end() ? it->second.addr.ipStr() : "") + fmt(",\"dnd\":%s", e.dnd ? "true" : "false") +
+         ",\"online\":" + (online ? "true" : "false") + ",\"call\":\"" + callName[call] + "\"" +
+         ",\"from\":" + jsonStr(online ? it->second.addr.ipStr() : "") + fmt(",\"dnd\":%s", e.dnd ? "true" : "false") +
          ",\"fwd\":" + jsonStr(e.fwdAlways) + "}";
     first = false;
   }
@@ -1038,7 +1057,7 @@ void Pbx::statusJson(Chunks &s) {
     int pair = l->owner && leg(l->owner) ? l->owner : p && !l->cdr && (p->cdr || p->id < l->id) ? p->id : l->id;
     s += first ? "" : ",";
     s += fmt("{\"id\":%d,\"pair\":%d,\"user\":", l->id, pair) + jsonStr(l->user) + ",\"state\":\"" + st[l->st] +
-         "\",\"peer\":" + jsonStr(p ? p->user : l->dialing ? l->target : l->cdr ? l->cdrTo : "") + ",\"app\":\"" + app + "\"" +
+         "\",\"peer\":" + jsonStr(p ? p->user : !l->target.empty() ? l->target : l->cdr ? l->cdrTo : "") + ",\"app\":\"" + app + "\"" +
          fmt(",\"seconds\":%u,\"hold\":%s,\"direct\":%s,\"codec\":\"%s\",\"rx\":%u,\"tx\":%u,\"lost\":%u,\"jitter\":%u}",
              (unsigned)(l->answeredAt ? (now - l->answeredAt) / 1000 : 0), l->held ? "true" : "false", l->told.valid() ? "true" : "false",
              l->codec == 8 ? "PCMA" : "PCMU", (unsigned)rx, (unsigned)tx, (unsigned)lost, (unsigned)jit);

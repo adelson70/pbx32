@@ -25,8 +25,11 @@ Reserve o IP da placa no roteador para os telefones não perderem o servidor.
 | Rotas | plano de discagem: regras de saída (padrão, tirar/incluir dígitos, ramais permitidos) e de entrada (número discado, bina, dias, horário, destino), com teste |
 | Geral | tempo de toque, pacote de áudio, áudio direto entre ramais, um só ramal por aparelho, fuso horário, tronco da operadora, códigos |
 
-**Um ramal por aparelho** (ligado por padrão, `one_per_device=1`): um endereço IP com um ramal registrado recebe
-403 ao tentar registrar outro, até o primeiro sair ou o registro vencer (no máximo 1 h).
+**Um ramal por aparelho** (ligado por padrão, `one_per_device=1`): quando um endereço IP com um ramal registrado
+registra outro, o último vale e o anterior sai.
+
+**Telefone que some:** se ele manda keep-alive CRLF (o Echo manda) e para, o painel mostra `desconectado` em cerca
+de 50 s. O registro continua até vencer, então chamadas ainda são tentadas (um celular dormindo não fica inacessível).
 
 ## QR para o celular (login do Echo)
 

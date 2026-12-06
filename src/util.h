@@ -15,6 +15,7 @@ bool plat_aes128_gcm(const uint8_t *key, const uint8_t *iv12, const string &aad,
 void plat_log(const char *line);
 uint32_t plat_free_heap();
 uint32_t plat_stack_free();
+const char *plat_device_id();  // fixo por placa: o Echo reconhece o PBX depois de trocar de IP
 const char *plat_reset_reason();  // menor sobra de pilha do laço já vista
 uint32_t plat_largest_block();  // 0 = sem limite
 size_t plat_fs_free();          // bytes livres na área de dados

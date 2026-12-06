@@ -31,8 +31,11 @@ exigem recompilar o SDK e ainda ficaria apertado.
 
 ### Plano
 
-- [ ] **0. Medir na placa** a RAM de 1, 2 e 3 conexões TLS (regrava a placa; PBX fora por alguns minutos).
-      Os passos seguintes dependem desse número.
+- [x] **0. Medir na placa** a RAM por conexão TLS. Medido em 2026-12-05 (sketch à parte, mbedTLS servidor, TLS 1.2,
+      certificado ECDSA P-256, 2 rodadas): ~36,5 KB por conexão aberta, pico de ~41 KB no handshake (~0,8 s);
+      4 conexões couberam e a 5ª caiu. **Conta, não medida com o PBX junto:** ~161 KB livres menos `MIN_HEAP`
+      dão ~3 conexões sem chamadas. HTTPS no painel: uma aba, no limite (página, SSE e API abrem conexões em paralelo;
+      com 4 o maior bloco livre caiu a 14 KB) e só limitando as conexões TLS simultâneas. SIP/TLS para 10 ramais, não.
 - [ ] **1. HTTPS no painel.** Protege a senha de admin e as dos ramais. Certificado próprio gera aviso no
       navegador. Considerar o SSE aberto (conexão permanente) e `/prov/TOKEN`, que o Echo busca por HTTP.
 - [ ] **2. SRTP em mídia direta.** A placa só repassa as chaves entre os ramais (SDP). Chamadas que passam
@@ -41,28 +44,48 @@ exigem recompilar o SDK e ainda ficaria apertado.
       pesado; provavelmente não cabe para os 10 ramais sem recompilar o SDK. Também precisa de SIP por TCP,
       que não existe hoje. DTLS-SRTP é a alternativa a avaliar (protege de quem só escuta, sem TLS no SIP).
 
-## 2. Perda de registro demora a aparecer
+## 2. Perda de registro demora a aparecer — feito em 2026-12-05
 
-Se o telefone some sem sair (Wi-Fi caiu, bateria), o painel só mostra `desconectado` quando o registro vence
-(Echo: 300 s; teto da placa: 3600 s).
+Telefone que mandava keep-alive CRLF e para aparece `desconectado` em ~50 s (o registro continua até vencer).
+Coberto por teste com telefone simulado.
 
-- [ ] Usar a falta do keep-alive CRLF que o Echo já manda a cada 15 s (hoje a placa o ignora em
-      `Pbx::onPacket`) para detectar em ~45 s, sem tráfego novo. Só vale para telefones que mandam keep-alive.
+- [x] Motor do Echo (`echo_cli` no PC) contra a placa, 2026-12-05: continua online após 75 s; processo congelado,
+      `desconectado` 38–46 s depois, também nos eventos do painel; descongelado, volta em 1 s.
+- [x] Celular (Galaxy S23 FE, 2026-12-05): online com a tela apagada por 3,5 min (carregando) e por 2,5 min em
+      Doze forçado, e a chamada acordou a tela; app morto à força aparece `desconectado` entre 40 e 50 s.
+- [ ] Doze real (fora da tomada, por horas) e queda do Wi-Fi do celular.
 
-## 3. Um ramal por dispositivo (`one_per_device`)
+## 3. Um ramal por dispositivo (`one_per_device`) — feito em 2026-12-05
 
-- [ ] Echo mostra a recusa (403) como "Ramal ou senha incorretos"; mostrar o motivo certo.
-- [ ] Decidir se o ramal novo deve substituir o antigo em vez de ser recusado. Hoje, se o app fecha sem sair,
-      o aparelho só aceita outro ramal quando o registro vencer.
-- Limite conhecido: o aparelho é identificado pelo IP, e a regra vale no registro, não no INVITE
-  (um aparelho ainda liga usando a senha de outro ramal).
+Decisão do dono: o último registro vence e o anterior sai (não há mais o 403).
+
+- Limites: um programa com duas contas no mesmo aparelho perde uma delas sem aviso; o aparelho é identificado pelo IP; a regra vale no registro, não no INVITE; o aparelho substituído
+  continua achando que está registrado até renovar (e ao renovar, toma o lugar de volta).
 
 ## 4. Não verificado com aparelhos reais
 
-- [ ] Estados `chamando`/`tocando`/`em chamada` e a linha `origem → destino` com celular e PC.
-- [ ] Recusa do segundo ramal no mesmo aparelho.
-- [ ] Linha única na tela com transferência, fila e grupo.
-- [ ] Release do Echo e APK depois da mudança de pasta (só `cargo build` foi feito).
+- [x] Estados `chamando`/`tocando`/`em chamada` com celular e PC (`/api/status`), nos dois sentidos, espera e grupo 200.
+- [ ] Conferir visualmente a linha `origem → destino` no painel.
+- [ ] Troca de ramal no mesmo aparelho (o último registro vence).
+- [x] Transferência cega feita no celular (para a URA).
+- [ ] Linha única na tela com transferência, fila e grupo (fila 300 só tem o ramal 100).
+- [x] Depois da transferência, o destino mostrado acompanha (101 → 600, URA). Corrigido e conferido com o celular.
+- [x] Release do Echo depois da mudança de pasta (2026-12-05: AppImage, deb, rpm e APK de debug arm64 compilaram).
+- [x] APK instalado e testado no celular.
+- [x] QR de login lido com a câmera (dono, 2026-12-05).
+- [x] **Echo:** chamada recebida atribuída à conta errada quando há duas do mesmo ramal. O PBX agora manda
+      `To: ramal@PBX` e o Echo escolhe a conta do servidor que chamou (conferido no celular).
+- [x] Conta antiga `102@192.168.10.147` apagada do celular pelo dono.
+
+## Idempotência (2026-12-05)
+
+- Repetir não duplica nem derruba: REGISTER retransmitido (cache), mesma conta de novo no Echo (substitui),
+  `applyConfig` igual (não grava), QR novo do mesmo ramal (troca o anterior). `/prov/TOKEN` vale uma vez, de propósito.
+- Sair no aparelho antigo não derruba o ramal que já está em outro (teste).
+- O QR leva a identificação da placa; entrar por QR depois de o PBX mudar de IP substitui a conta antiga.
+- [ ] Testar isso no celular: ler o QR duas vezes (deve ficar uma conta `.100`). A troca por mudança de IP não foi testada.
+- Limites: contas salvas antes disso, ou digitadas à mão, não têm a identificação e não são substituídas.
+  Reservar o IP da placa no roteador evita o problema.
 
 ## 5. Outros
 

@@ -4,7 +4,7 @@ PBX SIP single-tenant num ESP32 DevKit (ESP32-D0WD-V3, 4 MB, sem PSRAM). Escrito
 **Decisão do dono: no máximo 10 ramais** (`MAX_EXTS`); o painel mostra sempre as 10 vagas. Dimensione tudo por isso.
 Um aparelho (IP) só registra um ramal por vez (`one_per_device`, padrão ligado; os testes desligam).
 Correio de voz foi removido a pedido do dono (sem `*97`, sem tela Recados).
-Placa em `/dev/ttyUSB0`; no último teste, IP `192.168.10.147` (DHCP, pode mudar). Uso e recursos: `README.md`.
+Placa em `/dev/ttyUSB0`; no último teste, IP `192.168.10.100` / `pbx.local` (2026-12-05; DHCP, pode mudar). Uso e recursos: `README.md`.
 
 **Tarefa pedida pelo dono:** testar de forma independente e apontar o que precisa melhorar.
 Não confie nos números abaixo sem repetir. O dono quer o painel **sempre considerado aberto** nos testes,
@@ -36,7 +36,7 @@ Grafo do código: `graphify-out/` (`graphify explain "Pbx"`; atualizar com `grap
 ## Comandos
 
 ```sh
-make test                    # build de PC + 33 testes (portas 15060/18080, 10000+)
+make test                    # build de PC + 36 testes (portas 15060/18080, 10000+)
 python3 test/pjsua_test.py [--device IP]   # 5 cenários com pjsua real (PJSIP 2.18; antes: tools/build_pjsua.sh)
 make flash                   # grava firmware (a serial falha às vezes: repetir)
 make fs                      # regrava dados: APAGA configuração e áudios enviados da placa
@@ -54,6 +54,9 @@ tools/ab.sh NOME "-DPBX_TOS=0xA0"          # compara variantes de compilação
 O ASan não está instalado neste PC; o build de PC usa `-D_GLIBCXX_DEBUG`.
 Os testes na placa alteram a configuração e a restauram ao fim; um teste interrompido pode deixá-la alterada.
 Não rode testes de carga enquanto alguém usa o PBX.
+
+Na placa, `fila_espera_distribui_em_rodizio` e `fila_cheia_espera_atendente_livre` exigem a fila 300 com os ramais
+103 e 104; em 2026-12-05 a configuração tinha só o 100 e as duas falharam (no PC passam).
 
 ## Invariantes que não podem quebrar
 
@@ -99,6 +102,9 @@ Visualizador SSE aberto ~2 h: 7 reinícios, todos gravações de firmware (motiv
 4. Uma rodada de capacidade não imprimiu nenhum degrau (a saída filtrada escondeu o erro).
 5. A capacidade a 20 ms pela placa caiu de 14 para 12 entre sessões; pode ser variação do Wi-Fi. Não investigado.
 6. `rename` dentro de `/littlefs/p/` devolve `EBUSY`; o envio de áudio grava direto no destino (não atômico).
+
+7. 2026-12-05: uma consulta a `/api/status` expirou (8 s) uma vez, sem reinício da placa; na repetição, com ping em
+   paralelo, nenhuma falhou.
 
 ## Nunca verificado
 

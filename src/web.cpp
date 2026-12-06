@@ -202,7 +202,7 @@ bool Web::provision(Client &c, const string &tok) {
     Extension *e = pbx_->cfg.ext(use.ext);
     if ((int32_t)(plat_ms() - use.until) >= 0 || !e) return false;
     string js = "{\"user\":" + jsonStr(e->num) + ",\"pass\":" + jsonStr(e->pass) + ",\"name\":" + jsonStr(e->name) +
-                ",\"server\":" + jsonStr(pbx_->ip()) + fmt(",\"port\":%u}", (unsigned)pbx_->sipPort());
+                ",\"server\":" + jsonStr(pbx_->ip()) + fmt(",\"port\":%u", (unsigned)pbx_->sipPort()) + ",\"id\":" + jsonStr(plat_device_id()) + "}";
     uint8_t key[16], iv[12], tag[16];
     for (int i = 0; i < 16; i++) key[i] = (uint8_t)strtoul(use.key.substr(i * 2, 2).c_str(), nullptr, 16);
     for (int i = 0; i < 12; i++) iv[i] = (uint8_t)plat_random();

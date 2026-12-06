@@ -37,6 +37,7 @@ void plat_log(const char *l) { fprintf(stderr, "%s\n", l); }
 uint32_t plat_free_heap() { return 0; }
 uint32_t plat_stack_free() { return 0; }
 const char *plat_reset_reason() { return "pc"; }
+const char *plat_device_id() { return "pc"; }
 uint32_t plat_largest_block() { return 0; }
 // Imita a partição de dados da placa (1,9 MB) descontando o que já está gravado.
 static const char *dataDir = ".";

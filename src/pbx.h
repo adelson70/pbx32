@@ -77,6 +77,9 @@ struct Registration {
   Addr addr;
   string contact;
   uint32_t expiresAt = 0;
+  uint32_t seenAt = 0;
+  bool keepAlive = false;  // o telefone já mandou keep-alive CRLF
+  bool lost = false;       // parou de mandar: o painel mostra desconectado (o registro continua)
 };
 
 struct Cdr {

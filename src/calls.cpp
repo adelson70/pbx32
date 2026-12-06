@@ -262,7 +262,8 @@ bool Pbx::ringOne(Leg &a, const string &user, bool trunk) {
     c->inviteUri = r.contact;
     c->localHdr = identity(a.user) + ";tag=" + c->localTag;
   }
-  c->remoteHdr = "<" + c->inviteUri + ">";
+  // no To vai ramal@PBX: o telefone com várias contas reconhece a certa
+  c->remoteHdr = "<" + (c->trunk ? c->inviteUri : "sip:" + user + "@" + ip_) + ">";
   c->remoteTarget = c->inviteUri;
   if (!c->addr.valid() || lowMemory() || !openMedia(*c)) {
     destroy(*c);

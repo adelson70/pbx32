@@ -148,13 +148,30 @@ def um_ramal_por_aparelho():
     try:
         a = phone("100")
         a.register()  # renovar o próprio ramal pode
-        b = UA("101", PASS["101"], (HOST, SIP_PORT), LOCAL)
-        b.register(expect=403)
-        a.register(expires=0)
-        b.register()  # o aparelho ficou livre
+        b = phone("101")  # mesmo aparelho: substitui o anterior
+        online = {e["num"]: e["online"] for e in status()["extensions"]}
+        assert (online["100"], online["101"]) == (False, True), online
         b.register(expires=0)
     finally:
         http("/api/config", ORIGINAL)
+
+
+@test
+def sem_keepalive_aparece_desconectado():
+    def online(num):
+        return [e for e in status()["extensions"] if e["num"] == num][0]["online"]
+    old = phone("101")  # o 101 estava num aparelho com keep-alive e mudou para um sem
+    old.send("\r\n\r\n")
+    run_for(0.2)
+    a, b = phone("100"), phone("101")  # só o 100 manda keep-alive
+    a.send("\r\n\r\n")
+    run_for(56)
+    assert (online("100"), online("101")) == (False, True)
+    a.send("\r\n\r\n")
+    run_for(0.3)
+    assert online("100")  # voltou sem registrar de novo
+    a.register(expires=0)
+    b.register(expires=0)
 
 
 @test
@@ -306,6 +323,31 @@ def transferencia_cega():
     cc.bye()
     cb.expect_bye()
     idle()
+
+
+@test
+def transferencia_para_ura_mostra_o_destino():
+    a, b = phone("100"), phone("101")
+    ca, cb = connect(a, b)
+    assert f"<sip:101@{HOST}>" in cb.local, cb.local  # To = ramal@PBX
+    refer(ca, f"sip:600@{HOST}")  # quem ligou vai para a URA
+    ca.bye()
+    run_for(0.5)
+    legs = status()["calls"]
+    assert [(x["user"], x["peer"], x["app"]) for x in legs] == [("101", "600", "URA")], legs
+    cb.bye()
+    idle()
+
+
+@test
+def saida_do_aparelho_antigo_nao_derruba_o_novo():
+    def online():
+        return [e for e in status()["extensions"] if e["num"] == "101"][0]["online"]
+    antigo, novo = phone("101"), phone("101")
+    antigo.register(expires=0)
+    assert online()
+    novo.register(expires=0)
+    assert not online()
 
 
 @test
@@ -677,6 +719,7 @@ def login_do_echo_por_qr():
     raw = bytes.fromhex(enc)
     conta = json.loads(AESGCM(bytes.fromhex(key)).decrypt(raw[:12], raw[12:], tok.encode()))
     assert conta["user"] == "100" and conta["pass"] == PASS["100"] and conta["port"] == SIP_PORT, conta
+    assert conta["id"], conta
     assert http(f"/prov/{tok}", auth=False)[0] == 404              # uma leitura só
     assert http(f"/prov/{'0' * 32}", auth=False)[0] == 404         # token errado
     assert http("/prov/curto", auth=False)[0] == 401               # fora do formato: exige login
@@ -726,6 +769,7 @@ def tronco_saida_e_entrada():
     ca = a.invite("04833334444")
     inv = op.expect(lambda m: m.method == "INVITE")
     assert inv.uri.startswith("sip:4833334444@"), inv.uri
+    assert inv.h("to").startswith(f"<sip:4833334444@{LOCAL}:{op.port}>"), inv.h("to")  # no tronco o To é o da operadora
     op.reply(inv, 407, "Proxy Authentication Required",
              extra='Proxy-Authenticate: Digest realm="op", nonce="abc123", qop="auth"\r\n')
     op.expect(lambda m: m.method == "ACK")
