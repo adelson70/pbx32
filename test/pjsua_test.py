@@ -7,7 +7,7 @@ Senhas vão para arquivos de configuração do pjsua num diretório temporário 
 """
 import atexit
 import argparse, base64, json, math, os, pathlib, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
-import urllib.request, wave
+import ssl, urllib.request, wave
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PJSUA = os.environ.get("PJSUA", str(ROOT / "build/pjsua"))  # tools/build_pjsua.sh
@@ -27,7 +27,7 @@ if args.device:
     s.close()
     WEBPASS = re.search(r'PBX_ADMIN_PASSWORD\s+"([^"]+)"', (ROOT / "secrets.h").read_text()).group(1)
 else:
-    HOST, SIP, WEB, LOCAL, WEBPASS = "127.0.0.1", 15062, 18082, "127.0.0.1", "admin-teste"
+    HOST, SIP, WEB, LOCAL, WEBPASS = "127.0.0.1", 15072, 18092, "127.0.0.1", "admin-teste"
     data = pathlib.Path(TMP, "data")
     shutil.copytree(ROOT / "data" / "p", data / "p")
     cfg = [f"ext={n}|Ramal {n}|segredo{n}||||0" for n in range(100, 106)]
@@ -38,11 +38,20 @@ else:
     time.sleep(0.5)
 
 
+# painel por HTTPS (a placa redireciona o HTTP); sem TLS no PBX (PBX_NO_TLS=1), HTTP puro
+CTX = ssl._create_unverified_context()
+try:
+    socket.create_connection((HOST, 443 if args.device else WEB + 1), 2).close()
+    BASE = f"https://{HOST}:{443 if args.device else WEB + 1}"
+except OSError:
+    BASE = f"http://{HOST}:{WEB}"
+
+
 def http(path, data=None):
-    req = urllib.request.Request(f"http://{HOST}:{WEB}{path}", data=data.encode() if data is not None else None)
+    req = urllib.request.Request(f"{BASE}{path}", data=data.encode() if data is not None else None)
     req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{WEBPASS}".encode()).decode())
     req.add_header("X-PBX", "1")
-    with urllib.request.urlopen(req, timeout=8) as r:
+    with urllib.request.urlopen(req, timeout=8, context=CTX) as r:
         return r.read().decode()
 
 

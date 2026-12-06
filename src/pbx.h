@@ -97,8 +97,10 @@ public:
 
   // root: diretório de dados ("/littlefs" no ESP32).
   bool begin(const string &root, const string &ip, uint16_t sipPort);
-  void addFds(fd_set &set, int &maxfd);
-  void handleFds(const fd_set &set);
+  // SIP/TLS (depois de plat_tls_init). fingerprint: SHA-256 do certificado, levado ao Echo pelo QR.
+  bool beginTls(uint16_t port, const string &fingerprint);
+  void addFds(fd_set &rd, fd_set &wr, int &maxfd);
+  void handleFds(const fd_set &rd, const fd_set &wr);
   void tick();                       // chamar a cada volta do laço
   uint32_t msUntilTick() const;
   void rtpInput(int slot, const uint8_t *pkt, int n);  // o que o caminho rápido não resolveu
@@ -114,6 +116,8 @@ public:
   const string &root() const { return root_; }
   const string &ip() const { return ip_; }
   uint16_t sipPort() const { return sipPort_; }
+  uint16_t tlsPort() const { return tlsPort_; }
+  const string &fingerprint() const { return fingerprint_; }
   void closeAudio();
   void reloadAudio();  // reabre p/moh.ul depois de um envio; recalcula o espaço livre
   void refreshFs() { fsFree_ = plat_fs_free(); }  // medir a flash custa leituras: só depois de gravar
@@ -140,6 +144,28 @@ private:
   string root_, ip_, secret_;
   uint16_t sipPort_ = 5060;
   int sipFd_ = -1;
+  // SIP/TLS: o telefone abre a conexão e o PBX a reusa para tudo que manda a ele (o telefone não escuta TLS).
+  struct Conn {
+    int fd = -1;
+    struct TlsSession *tls = nullptr;
+    bool ready = false;      // handshake concluído
+    Addr peer;
+    string in, out;
+    uint32_t since = 0, seen = 0;
+    size_t wlen = 0;         // escrita TLS interrompida: repetir com este tamanho
+  };
+  static const int MAX_CONNS = MAX_EXTS + 2;  // folga para o aparelho que reconecta antes de a antiga cair
+  Conn conns_[MAX_CONNS];
+  int tlsFd_ = -1;
+  uint16_t tlsPort_ = 0;
+  string fingerprint_;
+  void sipSend(const string &data, const Addr &to);
+  void connRead(Conn &c);
+  bool connUsed(const Conn &c) const;
+  Conn *connSlot(bool evict);
+  void connFlush(Conn &c);
+  void connClose(Conn &c);
+  void connTick(uint32_t now);
   std::vector<Leg *> legs_;
   int nextLeg_ = 1;
   std::map<string, Registration> regs_;
@@ -179,12 +205,12 @@ private:
   void challenge(const SipMsg &req, const Addr &from, bool proxy, bool stale = false);
   bool authenticate(const SipMsg &req, const Addr &from, const string &user, bool proxy);
   string nonceFor(uint32_t window);
-  string contact() const;
-  string via(const string &branch) const;
+  string contact(bool tls) const;
+  string via(const string &branch, bool tls) const;
   string newBranch() const { return "z9hG4bK" + randhex(16); }
   string buildRequest(const string &method, const string &uri, const string &branch, const string &from,
                       const string &to, const string &callId, int cseq, const string &extra, const string &body,
-                      const char *ctype);
+                      const char *ctype, bool tls);
   void sendTx(const string &data, const Addr &to, const string &branch, const string &method, int leg);
   string inDialog(Leg &l, const string &method, const string &extra = "", const string &body = "",
                 const char *ctype = "application/sdp");

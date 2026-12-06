@@ -1,8 +1,8 @@
 #pragma once
 #include "util.h"
 
-// Projeto dimensionado para um escritório pequeno: até 10 telefones.
-static const size_t MAX_EXTS = 10;
+// Projeto dimensionado para um escritório pequeno: até 8 telefones.
+static const size_t MAX_EXTS = 8;
 
 struct Extension {
   string num, name, pass;
@@ -57,6 +57,7 @@ struct Config {
   int ringSeconds = 20;
   int ptime = 20;
   bool onePerDevice = true;  // um IP só registra um ramal por vez
+  bool tlsOnly = false;      // ramais só por SIP/TLS (o tronco continua UDP)
   bool directMedia = true;  // áudio de ramal para ramal sem passar pela placa  // 40 ms = metade dos pacotes no ar (o telefone precisa aceitar)
 
   Extension *ext(const string &num);

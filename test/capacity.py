@@ -111,12 +111,12 @@ try:
         if opt.upload:
             import threading, urllib.request, base64
             def up():
-                req = urllib.request.Request(f"http://{g['HOST']}:{g['WEB_PORT']}/api/audio?name=" + os.environ.get("UPNAME", "moh"), data=b"\x55" * 360000,
+                req = urllib.request.Request(f"{g['BASE']}/api/audio?name=" + os.environ.get("UPNAME", "moh"), data=b"\x55" * 360000,
                                              headers={"X-PBX": "1", "Authorization": "Basic " + base64.b64encode(
                                                  f"admin:{g['WEBPASS']}".encode()).decode()})
                 t = time.time()
                 try:
-                    urllib.request.urlopen(req, timeout=60).read()
+                    urllib.request.urlopen(req, timeout=60, context=g["CTX"]).read()
                 except Exception as e:
                     print("           (envio:", e, ")")
                 print(f"           (envio de 352 KB levou {time.time() - t:.1f} s)", flush=True)

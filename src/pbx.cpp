@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include "pbx.h"
+#include "tls.h"
 #ifdef ARDUINO
 #include <esp_attr.h>
 #else
@@ -118,9 +119,11 @@ string Pbx::applyConfig(const string &text) {
 }
 
 // ---------- montagem de mensagens ----------
-string Pbx::contact() const { return fmt("<sip:pbx@%s:%u>", ip_.c_str(), sipPort_); }
-string Pbx::via(const string &branch) const {
-  return fmt("SIP/2.0/UDP %s:%u;branch=%s;rport", ip_.c_str(), sipPort_, branch.c_str());
+string Pbx::contact(bool tls) const {
+  return tls ? fmt("<sip:pbx@%s:%u;transport=tls>", ip_.c_str(), tlsPort_) : fmt("<sip:pbx@%s:%u>", ip_.c_str(), sipPort_);
+}
+string Pbx::via(const string &branch, bool tls) const {
+  return fmt("SIP/2.0/%s %s:%u;branch=%s;rport", tls ? "TLS" : "UDP", ip_.c_str(), tls ? tlsPort_ : sipPort_, branch.c_str());
 }
 
 void Pbx::respond(const SipMsg &req, const Addr &to, int code, const char *reason, const string &toTag,
@@ -143,7 +146,7 @@ void Pbx::respond(const SipMsg &req, const Addr &to, int code, const char *reaso
   s += "Server: esp32-pbx\r\n" + extra;
   if (!body.empty()) s += string("Content-Type: ") + ctype + "\r\n";
   s += fmt("Content-Length: %u\r\n\r\n", (unsigned)body.size()) + body;
-  udpSend(sipFd_, s.data(), s.size(), to);
+  sipSend(s, to);
   uint64_t key = cacheKey(req);
   for (auto &c : cache_)
     if (c.key == key) {
@@ -156,8 +159,8 @@ void Pbx::respond(const SipMsg &req, const Addr &to, int code, const char *reaso
 
 string Pbx::buildRequest(const string &method, const string &uri, const string &branch, const string &from,
                          const string &to, const string &callId, int cseq, const string &extra, const string &body,
-                         const char *ctype) {
-  string s = method + " " + uri + " SIP/2.0\r\nVia: " + via(branch) + "\r\nMax-Forwards: 70\r\nFrom: " + from +
+                         const char *ctype, bool tls) {
+  string s = method + " " + uri + " SIP/2.0\r\nVia: " + via(branch, tls) + "\r\nMax-Forwards: 70\r\nFrom: " + from +
              "\r\nTo: " + to + "\r\nCall-ID: " + callId + fmt("\r\nCSeq: %d ", cseq) + method + "\r\n";
   s += "User-Agent: esp32-pbx\r\n" + extra;
   if (!body.empty()) s += string("Content-Type: ") + ctype + "\r\n";
@@ -166,7 +169,7 @@ string Pbx::buildRequest(const string &method, const string &uri, const string &
 }
 
 void Pbx::sendTx(const string &data, const Addr &to, const string &branch, const string &method, int legId) {
-  udpSend(sipFd_, data.data(), data.size(), to);
+  sipSend(data, to);
   uint32_t now = plat_ms();
   tx_.push_back({branch + "|" + method, Blob(data), to, now + 500, 500, now + 32000, legId, method == "INVITE", false,
                  method == "REGISTER"});
@@ -189,7 +192,7 @@ void Pbx::stopTx(const string &key) {
 string Pbx::inDialog(Leg &l, const string &method, const string &extra, const string &body, const char *ctype) {
   string br = newBranch();
   string req = buildRequest(method, l.remoteTarget, br, l.localHdr, l.remoteHdr, l.callId, ++l.cseq,
-                            "Contact: " + contact() + "\r\n" + extra, body, ctype);
+                            "Contact: " + contact(l.addr.tls) + "\r\n" + extra, body, ctype, l.addr.tls);
   sendTx(req, l.addr, br, method, l.id);
   return br;
 }
@@ -200,7 +203,7 @@ void Pbx::sendOk(Leg &l, const SipMsg &req, const string &direction) {
   string sdp = buildSdp(ip_, d ? l.told.port : l.port, l.codec, d ? l.toldDtmf : l.dtmfPt, direction.c_str(), l.ssrc,
                         l.sdpVer++, cfg.ptime, d ? l.told.ipStr() : "");
   respond(req, l.addr, 200, "OK", l.localTag,
-          "Contact: " + contact() + "\r\nAllow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO, UPDATE, MESSAGE\r\n", sdp);
+          "Contact: " + contact(l.addr.tls) + "\r\nAllow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO, UPDATE, MESSAGE\r\n", sdp);
   if (req.method != "INVITE") return;
   uint32_t now = plat_ms();
   string key = fmt("ok|%d", l.id);
@@ -239,7 +242,7 @@ void Pbx::txTick(uint32_t now) {
     }
     if ((int32_t)(now - t.next) >= 0) {
       string d = t.data.str();
-      udpSend(sipFd_, d.data(), d.size(), t.to);
+      if (!t.to.tls) sipSend(d, t.to);  // transporte confiável: sem retransmissão, só o tempo limite
       t.interval *= 2;
       if (!t.invite && t.interval > 4000) t.interval = 4000;
       t.next = now + t.interval;
@@ -300,7 +303,8 @@ void Pbx::onPacket(const char *data, size_t len, const Addr &from) {
     if (r.second.addr == from) {
       r.second.seenAt = plat_ms();
       r.second.lost = false;
-      r.second.keepAlive |= crlf;
+      // No TLS a perda aparece quando a conexão cai; o intervalo do keep-alive no TCP é longo (PJSIP: 90 s).
+      r.second.keepAlive |= crlf && !from.tls;
     }
   if (!sip) return;
   if (m.isRequest) onRequest(m, from);
@@ -308,13 +312,18 @@ void Pbx::onPacket(const char *data, size_t len, const Addr &from) {
 }
 
 void Pbx::onRequest(SipMsg &m, const Addr &from) {
+  // Só TLS: nada de ramal por UDP (nem MESSAGE com digest, nem BYE/REFER no diálogo); o tronco segue em UDP.
+  if (cfg.tlsOnly && !from.tls && !(cfg.trunk.enabled() && trunkAddr_.valid() && from == trunkAddr_)) {
+    if (m.method != "ACK") respond(m, from, 403, "Use TLS");
+    return;
+  }
   string callId = m.h("call-id");
   if (m.method != "ACK") {
     uint64_t key = cacheKey(m);
     for (auto &c : cache_)
       if (c.key == key) {
         string d = c.data.str();
-        udpSend(sipFd_, d.data(), d.size(), from);
+        sipSend(d, from);
         return;
       }
   }
@@ -371,7 +380,7 @@ void Pbx::onRequest(SipMsg &m, const Addr &from) {
     string br = newBranch();
     string ct = m.h("content-type").empty() ? "text/plain" : m.h("content-type");
     string req = buildRequest("MESSAGE", it->second.contact, br, "<sip:" + u + "@" + ip_ + ">;tag=" + randhex(8),
-                              "<sip:" + it->first + "@" + ip_ + ">", randhex(24), 1, "", m.body, ct.c_str());
+                              "<sip:" + it->first + "@" + ip_ + ">", randhex(24), 1, "", m.body, ct.c_str(), it->second.addr.tls);
     sendTx(req, it->second.addr, br, "MESSAGE", 0);
     respond(m, from, 200, "OK");
     return;
@@ -416,6 +425,7 @@ void Pbx::onRequest(SipMsg &m, const Addr &from) {
 }
 
 void Pbx::onRegister(SipMsg &m, const Addr &from) {
+  if (cfg.tlsOnly && !from.tls) return respond(m, from, 403, "Use TLS");
   string user = userOf(uriOf(m.h("to")));
   if (!authenticate(m, from, user, false)) return;
   string c = m.h("contact"), exp = m.h("expires");
@@ -450,7 +460,7 @@ void Pbx::onRegister(SipMsg &m, const Addr &from) {
       r.seenAt = plat_ms();
       r.lost = false;
       extra = "Contact: <" + r.contact + fmt(">;expires=%ld\r\n", secs) + fmt("Expires: %ld\r\n", secs);
-      if (isNew) logf("ramal %s registrado em %s:%u", user.c_str(), from.ipStr().c_str(), from.port);
+      if (isNew) logf("ramal %s registrado em %s:%u%s", user.c_str(), from.ipStr().c_str(), from.port, from.tls ? " (TLS)" : "");
       respond(m, from, 200, "OK", "", extra);
       return;
     }
@@ -463,6 +473,7 @@ void Pbx::onRegister(SipMsg &m, const Addr &from) {
 void Pbx::onInvite(SipMsg &m, const Addr &from) {
   bool fromTrunk = cfg.trunk.enabled() && trunkAddr_.valid() && from == trunkAddr_;
   string user = userOf(uriOf(m.h("from")));
+  if (!fromTrunk && cfg.tlsOnly && !from.tls) return respond(m, from, 403, "Use TLS");
   if (!fromTrunk && !authenticate(m, from, user, true)) return;
   Sdp s = parseSdp(m.body);
   if (!s.ok) {
@@ -527,7 +538,7 @@ void Pbx::onReInvite(Leg &l, SipMsg &m) {
   // em mídia direta continua direto, salvo espera ou troca de codec: aí o áudio volta para o PBX
   Leg *p = leg(l.peer);
   if (l.told.valid() && (l.held || !p || p->codec != l.codec)) l.told = Addr();
-  if (m.method == "UPDATE" && m.body.empty()) respond(m, l.addr, 200, "OK", l.localTag, "Contact: " + contact() + "\r\n");
+  if (m.method == "UPDATE" && m.body.empty()) respond(m, l.addr, 200, "OK", l.localTag, "Contact: " + contact(l.addr.tls) + "\r\n");
   else sendOk(l, m, dir);
 }
 
@@ -630,7 +641,7 @@ void Pbx::trunkRegister() {
   string req = buildRequest("REGISTER", uri, br, aor + ";tag=" + trunkTag_, aor, trunkCallId_, ++trunkCseq_,
                             "Contact: <sip:" + cfg.trunk.user + fmt("@%s:%u>\r\nExpires: 300\r\n", ip_.c_str(), sipPort_) +
                                 trunkAuth_,
-                            "", "");
+                            "", "", false);
   sendTx(req, trunkAddr_, br, "REGISTER", 0);
 }
 
@@ -657,8 +668,8 @@ void Pbx::onTrunkResponse(SipMsg &m) {
 void Pbx::sendAck(Leg &l, const SipMsg &resp, bool success) {
   string br = success ? newBranch() : l.branch;
   string req = buildRequest("ACK", success ? l.remoteTarget : l.inviteUri, br, l.localHdr, resp.h("to"), l.callId, resp.cseq(),
-                            "", "", "");
-  udpSend(sipFd_, req.data(), req.size(), l.addr);
+                            "", "", "", l.addr.tls);
+  sipSend(req, l.addr);
 }
 
 void Pbx::onResponse(SipMsg &m, const Addr &from) {
@@ -694,14 +705,15 @@ void Pbx::onResponse(SipMsg &m, const Addr &from) {
   if (m.status < 200) {
     l->gotProvisional = true;
     if (l->st == L_CANCELLING) {
-      string req = buildRequest("CANCEL", l->inviteUri, l->branch, l->localHdr, l->remoteHdr, l->callId, l->cseq, "", "", "");
+      string req = buildRequest("CANCEL", l->inviteUri, l->branch, l->localHdr, l->remoteHdr, l->callId, l->cseq, "", "", "",
+                                l->addr.tls);
       sendTx(req, l->addr, l->branch, "CANCEL", l->id);
       return;
     }
     Leg *o = leg(l->owner);
     if (o && m.status >= 180 && o->st == L_INCOMING && !o->sentRinging) {
       o->sentRinging = true;
-      respond(o->invite, o->addr, 180, "Ringing", o->localTag, "Contact: " + contact() + "\r\n");
+      respond(o->invite, o->addr, 180, "Ringing", o->localTag, "Contact: " + contact(o->addr.tls) + "\r\n");
     }
     return;
   }
@@ -813,8 +825,9 @@ void Pbx::onReinviteResponse(Leg &l, SipMsg &m) {
     if (s.ok) l.rtp.ip = resolveHost(s.ip), l.rtp.port = s.port;
     return;
   }
-  string ack = buildRequest("ACK", l.remoteTarget, l.reBranch, l.localHdr, m.h("to"), l.callId, m.cseq(), "", "", "");
-  udpSend(sipFd_, ack.data(), ack.size(), l.addr);
+  string ack = buildRequest("ACK", l.remoteTarget, l.reBranch, l.localHdr, m.h("to"), l.callId, m.cseq(), "", "", "",
+                            l.addr.tls);
+  sipSend(ack, l.addr);
   if (!l.rePending) return;
   l.rePending = false;
   if (m.status == 491) {
@@ -839,26 +852,239 @@ void Pbx::sendInvite(Leg &l, const string &auth) {
   l.branch = newBranch();
   string sdp = buildSdp(ip_, l.port, -1, 101, "sendrecv", l.ssrc, l.sdpVer++, cfg.ptime);
   string req = buildRequest("INVITE", l.inviteUri, l.branch, l.localHdr, l.remoteHdr, l.callId, l.cseq,
-                            "Contact: " + contact() + "\r\nAllow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO\r\n" + auth, sdp,
-                            "application/sdp");
+                            "Contact: " + contact(l.addr.tls) + "\r\nAllow: INVITE, ACK, CANCEL, BYE, REFER, OPTIONS, INFO\r\n" + auth, sdp,
+                            "application/sdp", l.addr.tls);
   sendTx(req, l.addr, l.branch, "INVITE", l.id);
 }
 
-// ---------- laço ----------
-void Pbx::addFds(fd_set &set, int &maxfd) {
-  FD_SET(sipFd_, &set);
-  if (sipFd_ > maxfd) maxfd = sipFd_;
+// ---------- SIP/TLS ----------
+static const size_t CONN_MAX_IN = 8192, CONN_MAX_OUT = 16384;
+static const uint32_t CONN_HANDSHAKE_MS = 4000, CONN_UNBOUND_MS = 20000;
+static const int CONN_MAX_SHAKING = 2;
+
+bool Pbx::beginTls(uint16_t port, const string &fingerprint) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  sockaddr_in s;
+  memset(&s, 0, sizeof s);
+  s.sin_family = AF_INET;
+  s.sin_port = htons(port);
+  if (bind(fd, (sockaddr *)&s, sizeof s) || listen(fd, 4)) {
+    close(fd);
+    return false;
+  }
+  setNonBlock(fd);
+  tlsFd_ = fd;
+  tlsPort_ = port;
+  fingerprint_ = fingerprint;
+  logf("SIP/TLS na porta %u", port);
+  return true;
 }
 
-void Pbx::handleFds(const fd_set &set) {
-  if (!FD_ISSET(sipFd_, &set)) return;
-  static RTC_NOINIT_ATTR char buf[4600];
-  Addr from;
-  for (int k = 0; k < 16; k++) {
-    int n = udpRecv(sipFd_, buf, sizeof buf, from);
-    if (n <= 0) break;
-    onPacket(buf, n, from);
+void Pbx::sipSend(const string &data, const Addr &to) {
+  if (!to.tls) return udpSend(sipFd_, data.data(), data.size(), to);
+  for (Conn &c : conns_)
+    if (c.fd >= 0 && c.ready && c.peer == to) {
+      if (c.out.size() + data.size() > CONN_MAX_OUT) return connClose(c);  // o telefone parou de ler
+      c.out += data;
+      return connFlush(c);
+    }
+  // conexão já caiu: o telefone reconecta e se registra de novo; a transação vence pelo tempo
+}
+
+void Pbx::connClose(Conn &c) {
+  if (c.fd < 0) return;
+  plat_tls_free(c.tls);
+  close(c.fd);
+  for (auto &r : regs_)
+    if (r.second.addr == c.peer && r.second.addr.tls) r.second.lost = true;  // até registrar por outra conexão
+  c = Conn();
+}
+
+void Pbx::connFlush(Conn &c) {
+  while (c.fd >= 0 && c.ready && !c.out.empty()) {
+    // O mbedTLS exige repetir a escrita interrompida com o mesmo tamanho; c.out pode ter crescido no meio.
+    size_t len = c.wlen ? c.wlen : c.out.size();
+    int n = plat_tls_write(c.tls, c.out.data(), len);
+    if (n < 0) return connClose(c);
+    if (n == 0) {  // esperando o socket: o select avisa
+      c.wlen = len;
+      return;
+    }
+    c.wlen = 0;
+    c.out.erase(0, n);
+  }
+  if (c.out.empty() && c.out.capacity() > 512) c.out.shrink_to_fit();
+}
+
+// Content-Length (ou "l") do cabeçalho que termina em he; aceita espaço antes do ':' como o SipMsg.
+// Valor ausente = 0; inválido ou enorme = SIZE_MAX (a conexão fecha).
+static size_t contentLength(const string &in, size_t he) {
+  size_t pos = in.find('\n');
+  while (pos != string::npos && pos < he) {
+    size_t eol = in.find('\n', pos + 1), colon = in.find(':', pos + 1);
+    if (eol == string::npos || eol > he + 2) eol = he + 2;
+    if (colon != string::npos && colon < eol) {
+      string name = lower(trim(in.substr(pos + 1, colon - pos - 1)));
+      if (name == "content-length" || name == "l") {
+        size_t i = colon + 1, v = 0;
+        while (i < eol && (in[i] == ' ' || in[i] == '\t')) i++;
+        if (i >= eol || !isdigit((unsigned char)in[i])) return SIZE_MAX;
+        for (; i < eol && isdigit((unsigned char)in[i]); i++) {
+          v = v * 10 + (in[i] - '0');
+          if (v > CONN_MAX_IN) return SIZE_MAX;
+        }
+        return v;
+      }
+    }
+    pos = eol < he ? eol : string::npos;
+  }
+  return 0;
+}
+
+// Mensagens SIP num fluxo: separa pelo Content-Length (RFC 3261 18.3); CRLF CRLF é keep-alive e
+// recebe CRLF de volta (RFC 5626).
+void Pbx::connRead(Conn &c) {
+  if (!c.ready) {
+    int h = plat_tls_handshake(c.tls);
+    if (h < 0) return connClose(c);
+    if (h == 0) return;
+    c.ready = true;
+    c.seen = plat_ms();
+  }
+  char buf[1024];
+  do {
+    int n = plat_tls_read(c.tls, buf, sizeof buf);
+    if (n < 0) return connClose(c);
+    if (n == 0) break;
+    c.in.append(buf, n);
+    c.seen = plat_ms();
+  } while (plat_tls_pending(c.tls));
+  while (c.fd >= 0) {
+    size_t lead = 0;
+    while (lead + 1 < c.in.size() && c.in[lead] == '\r' && c.in[lead + 1] == '\n') lead += 2;
+    if (lead) {
+      if (lead >= 4) {
+        onPacket("\r\n\r\n", 4, c.peer);
+        c.out += "\r\n";
+        connFlush(c);
+        if (c.fd < 0) return;
+      }
+      c.in.erase(0, lead);
+    }
+    size_t he = c.in.find("\r\n\r\n");
+    if (he == string::npos) {
+      if (c.in.size() > CONN_MAX_IN) connClose(c);
+      break;
+    }
+    size_t cl = contentLength(c.in, he);
+    if (cl > CONN_MAX_IN || he + 4 + cl > CONN_MAX_IN) return connClose(c);
+    if (c.in.size() < he + 4 + cl) break;
+    string msg = c.in.substr(0, he + 4 + cl);
+    c.in.erase(0, he + 4 + cl);
+    Addr from = c.peer;
+    onPacket(msg.data(), msg.size(), from);
     syncRtp();
+  }
+  if (c.fd >= 0 && c.in.empty() && c.in.capacity() > 512) c.in.shrink_to_fit();
+}
+
+bool Pbx::connUsed(const Conn &c) const {
+  for (auto &r : regs_)
+    if (r.second.addr == c.peer) return true;
+  return false;
+}
+
+void Pbx::connTick(uint32_t now) {
+  bool low = lowMemory();
+  for (Conn &c : conns_) {
+    if (c.fd < 0) continue;
+    // Handshake parado; conexão que não registrou ramal num prazo fixo desde a abertura (manter a conexão
+    // viva com CRLF não basta); sem memória, quem não é ramal sai primeiro.
+    bool used = connUsed(c);
+    if ((!c.ready && now - c.since > CONN_HANDSHAKE_MS) || (!used && (low || now - c.since > CONN_UNBOUND_MS))) connClose(c);
+  }
+}
+
+// Vaga para uma conexão nova: livre ou, sem nenhuma livre, a mais antiga que não registrou ramal.
+Pbx::Conn *Pbx::connSlot(bool evict) {
+  Conn *old = nullptr;
+  for (Conn &c : conns_) {
+    if (c.fd < 0) return &c;
+    if (!connUsed(c) && (!old || plat_ms() - c.since > plat_ms() - old->since)) old = &c;
+  }
+  if (old && evict) {
+    connClose(*old);
+    return old;
+  }
+  return old;
+}
+
+// ---------- laço ----------
+void Pbx::addFds(fd_set &rd, fd_set &wr, int &maxfd) {
+  FD_SET(sipFd_, &rd);
+  if (sipFd_ > maxfd) maxfd = sipFd_;
+  if (tlsFd_ < 0) return;
+  // Poucos handshakes por vez (as contas de chave pública seguram o laço por centenas de ms na placa)
+  // e cada IP com um só em andamento: quem abre conexões sem negociar não trava os telefones.
+  int shaking = 0;
+  bool room = connSlot(false) != nullptr;
+  for (Conn &c : conns_) {
+    if (c.fd < 0) continue;
+    shaking += !c.ready;
+    FD_SET(c.fd, &rd);
+    if (!c.out.empty()) FD_SET(c.fd, &wr);
+    if (c.fd > maxfd) maxfd = c.fd;
+  }
+  if (room && shaking < CONN_MAX_SHAKING) {
+    FD_SET(tlsFd_, &rd);
+    if (tlsFd_ > maxfd) maxfd = tlsFd_;
+  }
+}
+
+void Pbx::handleFds(const fd_set &rd, const fd_set &wr) {
+  if (FD_ISSET(sipFd_, &rd)) {
+    static RTC_NOINIT_ATTR char buf[4600];
+    Addr from;
+    for (int k = 0; k < 16; k++) {
+      int n = udpRecv(sipFd_, buf, sizeof buf, from);
+      if (n <= 0) break;
+      onPacket(buf, n, from);
+      syncRtp();
+    }
+  }
+  if (tlsFd_ < 0) return;
+  for (Conn &c : conns_) {
+    if (c.fd < 0) continue;
+    if (FD_ISSET(c.fd, &rd)) connRead(c);
+    if (c.fd >= 0 && FD_ISSET(c.fd, &wr)) connFlush(c);
+  }
+  if (!FD_ISSET(tlsFd_, &rd)) return;
+  {
+    sockaddr_in sa;
+    socklen_t sl = sizeof sa;
+    int fd = accept(tlsFd_, (sockaddr *)&sa, &sl);
+    if (fd < 0) return;
+    if (lowMemory()) return (void)close(fd);
+    for (Conn &o : conns_)
+      if (o.fd >= 0 && !o.ready && o.peer.ip == sa.sin_addr.s_addr) return (void)close(fd);
+    Conn *slot = connSlot(true);
+    if (!slot) return (void)close(fd);
+    Conn &c = *slot;
+    setNonBlock(fd);
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    c.tls = plat_tls_new(fd);
+    if (!c.tls) return (void)close(fd);
+    c.fd = fd;
+    c.peer.ip = sa.sin_addr.s_addr;
+    c.peer.port = ntohs(sa.sin_port);
+    c.peer.tls = true;
+    c.since = c.seen = plat_ms();
+    connRead(c);  // o ClientHello pode já ter chegado
+    return;
   }
 }
 
@@ -964,6 +1190,7 @@ void Pbx::tick() {
     else ++it;
   }
   if (fails_.size() > 32) fails_.clear();
+  connTick(now);
   if (cfg.trunk.enabled()) {
     if (!trunkAddr_.valid() && cfg.trunk.user.empty()) {
       trunkAddr_.ip = resolveHost(cfg.trunk.host);

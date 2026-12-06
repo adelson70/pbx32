@@ -60,7 +60,7 @@ const ICON={Painel:'M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z','Histór
  Rotas:'M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5','Áudios':'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
  Geral:'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6'};
 const SUB={Painel:'Estado dos ramais e chamadas em tempo real.',Histórico:'Últimas 40 chamadas; a lista zera quando a placa reinicia.',
- Ramais:'Até 10 telefones. Cada um entra com o número do ramal e a senha.',Grupos:'Um número que toca vários ramais.',
+ Ramais:'Até 8 telefones. Cada um entra com o número do ramal e a senha.',Grupos:'Um número que toca vários ramais.',
  Filas:'Quem liga espera com música até um atendente ficar livre.',URA:'Menu de atendimento: quem liga digita uma opção.',
  Rotas:'Plano de discagem: o que sai pela operadora e para onde vai o que chega dela.',Áudios:'Música de espera e anúncios.',Geral:'Toque, áudio, operadora e códigos.'};
 const ico=d=>{const n=document.createElementNS('http://www.w3.org/2000/svg','svg');n.setAttribute('viewBox','0 0 24 24');n.innerHTML=`<path d="${d}"/>`;return n};
@@ -88,7 +88,7 @@ const h2=(t,n)=>el('h2',{},t,n!=null?span('',n):null);
 const DAYS=['seg','ter','qua','qui','sex','sáb','dom'];
 
 // ---------- configuração: texto <-> modelo ----------
-function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['','5060','',''],ring:'20',ptime:'20',direct:'1',one:'1',tz:'-3'};
+function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['','5060','',''],ring:'20',ptime:'20',direct:'1',one:'1',tls:'0',tz:'-3'};
  for(const line of t.split('\n')){const i=line.indexOf('=');if(!line||line[0]=='#'||i<0)continue;
   const k=line.slice(0,i),f=line.slice(i+1).split('|');
   if(k=='ext')m.ext.push({num:f[0],name:f[1],pass:f[2],fa:f[3]||'',fb:f[4]||'',fn:f[5]||'',dnd:f[6]=='1'});
@@ -98,7 +98,7 @@ function parse(t){const m={ext:[],group:[],queue:[],ivr:[],out:[],in:[],trunk:['
   if(k=='out')m.out.push({name:f[0],pat:f[1]||'',strip:f[2]||'0',pre:f[3]||'',exts:f[4]||''});
   if(k=='in')m.in.push({name:f[0],did:f[1]||'',cid:f[2]||'',days:f[3]||'',hours:f[4]||'',dest:f[5]||''});
   if(k=='trunk')m.trunk=f.slice(0,4);
-  if(k=='ring_seconds')m.ring=f[0];if(k=='ptime')m.ptime=f[0];if(k=='direct_media')m.direct=f[0];if(k=='one_per_device')m.one=f[0];if(k=='tz')m.tz=f[0]}
+  if(k=='ring_seconds')m.ring=f[0];if(k=='ptime')m.ptime=f[0];if(k=='direct_media')m.direct=f[0];if(k=='one_per_device')m.one=f[0];if(k=='tls_only')m.tls=f[0];if(k=='tz')m.tz=f[0]}
  return m}
 const clean=v=>String(v??'').replace(/[|\r\n]/g,' ').trim();
 function serialize(m){const L=(k,a)=>k+'='+a.map(clean).join('|');const out=[];
@@ -109,10 +109,10 @@ function serialize(m){const L=(k,a)=>k+'='+a.map(clean).join('|');const out=[];
  if(clean(m.trunk[0]))out.push(L('trunk',[0,1,2,3].map(i=>m.trunk[i]||'')));
  m.out.forEach(r=>out.push(L('out',[r.name,r.pat,r.strip,r.pre,r.exts])));
  m.in.forEach(r=>out.push(L('in',[r.name,r.did,r.cid,r.days,r.hours,r.dest])));
- out.push('ring_seconds='+clean(m.ring),'ptime='+clean(m.ptime),'direct_media='+clean(m.direct),'one_per_device='+clean(m.one),'tz='+clean(m.tz));return out.join('\n')+'\n'}
-// Sempre 10 vagas de ramal (o limite do PBX); vaga sem número não é salva.
+ out.push('ring_seconds='+clean(m.ring),'ptime='+clean(m.ptime),'direct_media='+clean(m.direct),'one_per_device='+clean(m.one),'tls_only='+clean(m.tls),'tz='+clean(m.tz));return out.join('\n')+'\n'}
+// Sempre 8 vagas de ramal (o limite do PBX); vaga sem número não é salva.
 const blank=()=>({num:'',name:'',pass:'',fa:'',fb:'',fn:'',dnd:false});
-async function loadCfg(){C=parse(await(await fetch('/api/config')).text());while(C.ext.length<10)C.ext.push(blank());saved=serialize(C);dirty=false}
+async function loadCfg(){C=parse(await(await fetch('/api/config')).text());while(C.ext.length<8)C.ext.push(blank());saved=serialize(C);dirty=false}
 async function save(){const r=await post('/api/config',serialize(C));const t=await r.text();
  if(r.ok){await loadCfg();render();$('msg').textContent='Salvo.';$('msg').className='ok'}else{$('msg').textContent=t;$('msg').className='bad'}return r.ok}
 const field=(o,k,size,type)=>type=='check'?el('input',{type:'checkbox',checked:o[k],onchange:e=>{o[k]=e.target.checked;dirty=true}})
@@ -245,7 +245,7 @@ Painel(){if(!S)return[span('mut','Aguardando a placa…')];
  return[['panic','watchdog','brownout'].includes(S.reset)?el('div',{className:'alert'},'O último reinício da placa foi por '+S.reset+'.'):null,
   el('div',{className:'stats'},stat('Ramais registrados',`${on} de ${S.extensions.length}`),stat('Canais de áudio',`${S.media} / ${S.maxMedia}`,100*S.media/S.maxMedia),
    stat('Carga do PBX',S.load+'%',S.load),stat('Memória livre',Math.round(S.heap/1024)+' KB'),stat('Esperando em fila',waiting)),
-  h2('Ramais',`${on} registrados`),el('div',{className:'blf'},[...S.extensions,...Array(Math.max(0,10-S.extensions.length)).fill(null)].map(tile)),
+  h2('Ramais',`${on} registrados`),el('div',{className:'blf'},[...S.extensions,...Array(Math.max(0,8-S.extensions.length)).fill(null)].map(tile)),
   h2('Chamadas ao vivo',calls.length||''),table(['Origem → destino','Estado','Duração','Codec','Perda · jitter',''],calls.map(c=>[el('span',{},el('b',{},who(c.from)),span('mut',' → '),el('b',{},who(c.to))),
    c.state+(c.app?' · '+c.app:'')+(c.hold?' · espera':''),mmss(c.seconds),c.codec,quality(c),el('button',{className:'del',onclick:()=>post('/api/hangup?id='+c.id)},'Derrubar')]),'Nenhuma chamada agora.'),
   S.queues.length?h2('Filas'):null,S.queues.length?table(['Fila','Nome','Esperando','Livres','Atendidas','Desistiram','Transbordo'],S.queues.map(q=>[q.num,q.name,
@@ -308,6 +308,7 @@ Geral(){const t=C.trunk,row=(l,i,n)=>[l,el('input',{value:t[i]||'',size:n||24,ty
  return[h2('Toque e áudio'),table(['Opção','Valor'],[['Segundos tocando antes de desviar',field(C,'ring',5)],['Pacote de áudio (40 ms dobra a folga do Wi-Fi)',field(C,'ptime',[['20','20 ms'],['40','40 ms'],['60','60 ms']],'select')],
    ['Áudio direto entre ramais (a placa só sinaliza)',field(C,'direct',[['1','sim'],['0','não']],'select')],
    ['Um só ramal por aparelho (por endereço IP)',field(C,'one',[['1','sim'],['0','não']],'select')],
+   ['Ramais só por SIP/TLS (porta 5061; o tronco segue em UDP)',field(C,'tls',[['0','não'],['1','sim']],'select')],
    ['Fuso horário (vale para os horários das rotas)',field(C,'tz',[['-2','UTC−2 · Fernando de Noronha'],['-3','UTC−3 · Brasília'],['-4','UTC−4 · Manaus'],['-5','UTC−5 · Rio Branco'],['0','UTC']],'select')]]),
   h2('Operadora (tronco SIP)','deixe o host vazio para desligar; as regras ficam em Rotas'),table(['Opção','Valor'],[row('Host',0),row('Porta',1,6),row('Usuário',2),row('Senha',3)]),
   saveBar(),

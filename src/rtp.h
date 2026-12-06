@@ -5,7 +5,7 @@
 #include "net.h"
 
 #ifndef MAX_MEDIA
-#define MAX_MEDIA 32  // 10 ramais: ~16 chamadas pela placa, acima do que o Wi-Fi aguenta (~12 a 20 ms)
+#define MAX_MEDIA 32  // 8 ramais: ~16 chamadas pela placa, acima do que o Wi-Fi aguenta (~12 a 20 ms)
 #endif
 static const uint16_t RTP_BASE = 10000;
 static const int FRAME = 160;  // 20 ms de G.711

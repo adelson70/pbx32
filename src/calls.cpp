@@ -71,7 +71,8 @@ void Pbx::hangup(Leg &l, int code) {
     l.st = L_CANCELLING;
     l.owner = 0;
     if (l.gotProvisional) {
-      string req = buildRequest("CANCEL", l.inviteUri, l.branch, l.localHdr, l.remoteHdr, l.callId, l.cseq, "", "", "");
+      string req = buildRequest("CANCEL", l.inviteUri, l.branch, l.localHdr, l.remoteHdr, l.callId, l.cseq, "", "", "",
+                                l.addr.tls);
       sendTx(req, l.addr, l.branch, "CANCEL", l.id);
     }
     closeMedia(l);

@@ -6,6 +6,7 @@
 #include <mbedtls/gcm.h>
 #include "secrets.h"
 #include "src/pbx.h"
+#include "src/tls.h"
 #include "src/web.h"
 #include "src/ipreasm.h"
 #include "src/rtp_esp.h"
@@ -87,10 +88,20 @@ void setup() {
   MDNS.begin("pbx");
   MDNS.addService("sip", "udp", 5060);
   MDNS.addService("http", "tcp", 80);
+  MDNS.addService("https", "tcp", 443);
+  MDNS.addService("sips", "tcp", 5061);
   rtpEspBegin();
   String ip = WiFi.localIP().toString();
   running = pbx.begin("/littlefs", ip.c_str(), 5060);
-  if (running && !web.begin(&pbx, PBX_ADMIN_PASSWORD, 80)) Serial.println("painel web não abriu");
+  // SIP/TLS e painel HTTPS com certificado próprio (gerado na primeira partida, guardado no LittleFS)
+  bool tls = false;
+  if (running) {
+    uint32_t t = millis();
+    string fp = tlsSetup("/littlefs");
+    tls = !fp.empty() && pbx.beginTls(5061, fp);
+    Serial.printf("TLS %s em %u ms, heap %u\n", tls ? "pronto" : "FALHOU", (unsigned)(millis() - t), plat_free_heap());
+  }
+  if (running && !web.begin(&pbx, PBX_ADMIN_PASSWORD, 80, tls ? 443 : 0)) Serial.println("painel web não abriu");
   Serial.printf("IP %s RSSI %d heap %u pronto=%d\n", ip.c_str(), WiFi.RSSI(), ESP.getFreeHeap(), running);
 }
 
@@ -120,7 +131,7 @@ void loop() {
   FD_ZERO(&rd);
   FD_ZERO(&wr);
   int maxfd = 0;
-  pbx.addFds(rd, maxfd);
+  pbx.addFds(rd, wr, maxfd);
   web.addFds(rd, wr, maxfd);
   // o RTP em ponte não passa por aqui; 4 ms limita o atraso de eco/conferência/DTMF
   uint32_t wait = pbx.msUntilTick();
@@ -133,7 +144,7 @@ void loop() {
   }
   uint32_t t2 = micros();
   rtpEspPoll(deliverRtp);
-  pbx.handleFds(rd);
+  pbx.handleFds(rd, wr);
   web.handle(rd, wr);
   pbx.tick();
   uint32_t t3 = micros();

@@ -1,4 +1,5 @@
 // Executa o mesmo núcleo do PBX no PC, para testes: pbx_host DIR IP [porta_sip] [porta_web] [senha_web]
+// SIP/TLS na porta_sip+1 e HTTPS na porta_web+1 (certificado em DIR/tls.*); PBX_NO_TLS=1 desliga os dois.
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 #include <openssl/evp.h>
 #include <sys/stat.h>
 #include "../src/pbx.h"
+#include "../src/tls.h"
 #include "../src/web.h"
 
 uint32_t plat_ms() {
@@ -79,14 +81,20 @@ int main(int argc, char **argv) {
   static Web web;
   for (int &f : rtpFd) f = -1;
   dataDir = argv[1];
-  if (!pbx.begin(argv[1], argv[2], argc > 3 ? atoi(argv[3]) : 5060)) return 1;
-  web.begin(&pbx, argc > 5 ? argv[5] : "admin-teste", argc > 4 ? atoi(argv[4]) : 8080);
+  int sipPort = argc > 3 ? atoi(argv[3]) : 5060, webPort = argc > 4 ? atoi(argv[4]) : 8080;
+  if (!pbx.begin(argv[1], argv[2], sipPort)) return 1;
+  bool tls = !getenv("PBX_NO_TLS");
+  if (tls) {
+    string fp = tlsSetup(argv[1]);
+    tls = !fp.empty() && pbx.beginTls(sipPort + 1, fp);
+  }
+  web.begin(&pbx, argc > 5 ? argv[5] : "admin-teste", webPort, tls ? webPort + 1 : 0);
   for (;;) {
     fd_set rd, wr;
     FD_ZERO(&rd);
     FD_ZERO(&wr);
     int maxfd = 0;
-    pbx.addFds(rd, maxfd);
+    pbx.addFds(rd, wr, maxfd);
     web.addFds(rd, wr, maxfd);
     for (int f : rtpFd)
       if (f >= 0) {
@@ -109,7 +117,7 @@ int main(int argc, char **argv) {
       }
       pbx.syncRtp();
     }
-    pbx.handleFds(rd);
+    pbx.handleFds(rd, wr);
     web.handle(rd, wr);
     pbx.tick();
   }

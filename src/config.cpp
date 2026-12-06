@@ -141,7 +141,7 @@ string Config::parse(const string &text) {
       if (reserved(e.num)) return fmt("linha %d: número %s é reservado", line, e.num.c_str());
       if (e.pass.size() < 6) return fmt("linha %d: senha com menos de 6 caracteres", line);
       if (c.taken(e.num)) return fmt("linha %d: número repetido", line);
-      if (c.exts.size() >= MAX_EXTS) return fmt("máximo de %d ramais", MAX_EXTS);
+      if (c.exts.size() >= MAX_EXTS) return fmt("máximo de %d ramais", (int)MAX_EXTS);
       c.exts.push_back(e);
     } else if (k == "group") {
       f.resize(5);
@@ -220,6 +220,9 @@ string Config::parse(const string &text) {
     } else if (k == "one_per_device") {
       if (v != "0" && v != "1") return "one_per_device: 0 ou 1";
       c.onePerDevice = v == "1";
+    } else if (k == "tls_only") {
+      if (v != "0" && v != "1") return "tls_only: 0 ou 1";
+      c.tlsOnly = v == "1";
     } else if (k == "direct_media") {
       if (v != "0" && v != "1") return "direct_media: 0 ou 1";
       c.directMedia = v == "1";
@@ -266,5 +269,6 @@ string Config::serialize() const {
   if (ptime != 20) s += fmt("ptime=%d\n", ptime);
   if (!directMedia) s += "direct_media=0\n";
   if (!onePerDevice) s += "one_per_device=0\n";
+  if (tlsOnly) s += "tls_only=1\n";
   return s;
 }

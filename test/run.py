@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Suíte ponta a ponta. Sem argumentos testa o build de PC; com --device IP testa a placa."""
-import argparse, atexit, base64, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time, traceback, urllib.request, urllib.error
+import argparse, atexit, base64, os, pathlib, re, shutil, socket, ssl, subprocess, sys, tempfile, time, traceback, urllib.request, urllib.error
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "test"))
@@ -14,7 +14,8 @@ args = ap.parse_args()
 EXTS = [str(n) for n in range(100, 106)]
 proc = tmp = None
 if args.device:
-    HOST, SIP_PORT, WEB_PORT = args.device, 5060, 80
+    HOST, SIP_PORT, WEB_PORT, TLS_WEB_PORT = args.device, 5060, 80, 443
+    TLS_SIP_PORT = 5061
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     probe.connect((HOST, 5060))
     LOCAL = probe.getsockname()[0]
@@ -22,6 +23,7 @@ if args.device:
     WEBPASS = re.search(r'PBX_ADMIN_PASSWORD\s+"([^"]+)"', (ROOT / "secrets.h").read_text()).group(1)
 else:
     HOST, SIP_PORT, WEB_PORT, LOCAL, WEBPASS = "127.0.0.1", 15060, 18080, "127.0.0.1", "admin-teste"
+    TLS_WEB_PORT, TLS_SIP_PORT = WEB_PORT + 1, SIP_PORT + 1
     tmp = tempfile.mkdtemp(prefix="pbxtest-")
     shutil.copytree(ROOT / "data" / "p", f"{tmp}/p")
     cfg = [f"ext={n}|Ramal {n}|segredo{n}||||0" for n in EXTS]
@@ -33,15 +35,25 @@ else:
                             stderr=log)
     time.sleep(0.5)
 
+# Painel por HTTPS quando a porta TLS responde (certificado autoassinado do PBX: sem verificação aqui;
+# o Echo fixa a impressão digital). Sem TLS (firmware antigo ou PBX_NO_TLS), tudo em HTTP.
+CTX = ssl._create_unverified_context()
+try:
+    socket.create_connection((HOST, TLS_WEB_PORT), 2).close()
+    BASE = f"https://{HOST}:{TLS_WEB_PORT}"
+except OSError:
+    BASE = f"http://{HOST}:{WEB_PORT}"
+PLAIN = f"http://{HOST}:{WEB_PORT}"
+
 
 def http(path, data=None, auth=True, xhdr=True, raw=False):
-    req = urllib.request.Request(f"http://{HOST}:{WEB_PORT}{path}", data=data.encode() if data is not None else None)
+    req = urllib.request.Request(f"{BASE}{path}", data=data.encode() if data is not None else None)
     if auth:
         req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{WEBPASS}".encode()).decode())
     if xhdr:
         req.add_header("X-PBX", "1")
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, context=CTX, timeout=8) as r:
             body = r.read()
             return r.status, body if raw else body.decode()
     except urllib.error.HTTPError as e:
@@ -76,8 +88,8 @@ def set_config(extra_lines=(), ext=None, ring=None):
     assert code == 200, text
 
 
-def phone(num, register=True):
-    u = UA(num, PASS[num], (HOST, SIP_PORT), LOCAL)
+def phone(num, register=True, tls=False):
+    u = UA(num, PASS[num], (HOST, TLS_SIP_PORT if tls else SIP_PORT), LOCAL, tls=tls)
     if register:
         u.register()
     return u
@@ -174,6 +186,112 @@ def sem_keepalive_aparece_desconectado():
     b.register(expires=0)
 
 
+def online(num):
+    return [e for e in status()["extensions"] if e["num"] == num][0]["online"]
+
+
+@test
+def tls_registro_chamada_e_keepalive():
+    if not BASE.startswith("https"):
+        return print("  (sem TLS neste PBX)")
+    a, b = phone("100", tls=True), phone("101")
+    assert online("100")
+    ca, cb = connect(b, a)        # o INVITE chega ao 100 pela conexão que ele abriu
+    two_way(ca, cb)
+    ca.bye()
+    cb.expect_bye()
+    idle()
+    cc, cd = connect(a, b)        # e sai dele pela mesma conexão
+    two_way(cc, cd)
+    cd.bye()
+    cc.expect_bye()
+    idle()
+    a.send("\r\n\r\n")          # keep-alive RFC 5626: o PBX responde CRLF
+    wait(lambda: a.pongs, 3, "CRLF de volta")
+    a.close()                     # conexão caiu: aparece desconectado na hora
+    wait(lambda: not online("100"), 3, "100 desconectado")
+    b.register(expires=0)
+
+
+@test
+def tls_mensagens_juntas_e_partidas():
+    if not BASE.startswith("https"):
+        return
+    a = phone("102", register=False, tls=True)
+    reg, out, send = [], [], a.send
+    a.send = lambda text, addr=None: out.append(text)
+    for i in range(4):
+        cid = rnd()
+        reg.append(cid)
+        a.request("OPTIONS", f"sip:{HOST}", f"<sip:102@{HOST}>;tag={rnd()}", f"<sip:{HOST}>", cid, 1, body="v=0\r\n")
+    a.send = send
+    send(out[0] + out[1])         # dois OPTIONS num só envio
+    half = len(out[2]) // 2
+    send(out[2][:half])           # um terceiro em dois pedaços
+    run_for(0.3)
+    send(out[2][half:])
+    send(out[3].replace("Content-Length:", "Content-Length :"))  # espaço antes do ':' (válido no SIP)
+    for cid in reg:
+        a.expect(lambda m, cid=cid: m.status and m.h("call-id") == cid, what="resposta do OPTIONS")
+    a.close()
+
+
+@test
+def tls_conexoes_sem_ramal_nao_travam():
+    # Conexões que negociam e nunca registram ocupam todas as vagas: o telefone ainda entra (sai a mais antiga).
+    if not BASE.startswith("https"):
+        return
+    idle = []
+    try:
+        for _ in range(10):
+            idle.append(CTX.wrap_socket(socket.create_connection((HOST, TLS_SIP_PORT), 5)))
+        t = phone("102", tls=True)
+        assert online("102")
+        t.register(expires=0)
+        t.close()
+    finally:
+        for s in idle:
+            s.close()
+
+
+@test
+def so_tls_recusa_udp():
+    if not BASE.startswith("https"):
+        return
+    set_config(["tls_only=1"])
+    try:
+        u = UA("100", PASS["100"], (HOST, SIP_PORT), LOCAL)
+        u.register(expect=403)
+        for method in ("OPTIONS", "MESSAGE"):  # nada de ramal por UDP, nem fora do REGISTER/INVITE
+            cid = rnd()
+            u.request(method, f"sip:101@{HOST}", f"<sip:100@{HOST}>;tag={rnd()}", f"<sip:101@{HOST}>", cid, 1,
+                      body="oi", ctype="text/plain")
+            r = u.expect(lambda m, cid=cid: m.status and m.h("call-id") == cid, what=f"resposta do {method}")
+            assert r.status == 403, (method, r.status)
+        t = phone("101", tls=True)
+        assert online("101")
+        t.register(expires=0)
+    finally:
+        assert http("/api/config", ORIGINAL)[0] == 200
+
+
+@test
+def http_leva_ao_https_menos_o_qr():
+    if not BASE.startswith("https"):
+        return
+    from http.client import HTTPConnection
+    c = HTTPConnection(HOST, WEB_PORT, timeout=8)
+    c.request("GET", "/api/config", headers={"Host": f"{HOST}:{WEB_PORT}",
+              "Authorization": "Basic " + base64.b64encode(f"admin:{WEBPASS}".encode()).decode()})
+    r = c.getresponse()
+    want = f"https://{HOST}" + ("" if TLS_WEB_PORT == 443 else f":{TLS_WEB_PORT}") + "/"
+    assert r.status == 302 and r.getheader("Location") == want, (r.status, r.getheader("Location"))
+    assert PASS["100"] not in r.read().decode()
+    tok = http("/api/prov?ext=100", "")[1].split()[0]
+    with urllib.request.urlopen(f"{PLAIN}/prov/{tok}", timeout=8) as r:  # o Echo busca o QR por HTTP
+        assert r.status == 200
+
+
 @test
 def invite_sem_credencial_e_recusado():
     a = UA("999", "x", (HOST, SIP_PORT), LOCAL)
@@ -197,9 +315,9 @@ def web_exige_senha_e_cabecalho():
 @test
 def eventos_em_tempo_real_e_audio_proprio():
     import json
-    req = urllib.request.Request(f"http://{HOST}:{WEB_PORT}/api/events")
+    req = urllib.request.Request(f"{BASE}/api/events")
     req.add_header("Authorization", "Basic " + base64.b64encode(f"admin:{WEBPASS}".encode()).decode())
-    stream = urllib.request.urlopen(req, timeout=8)
+    stream = urllib.request.urlopen(req, context=CTX, timeout=8)
     def event():
         line = stream.readline()
         while not line.startswith(b"data: "):
@@ -215,9 +333,9 @@ def eventos_em_tempo_real_e_audio_proprio():
         raise AssertionError("evento não refletiu o registro")
     stream.close()
     music = b"\x31" * 16000
-    req = urllib.request.Request(f"http://{HOST}:{WEB_PORT}/api/audio?name=moh", data=music, headers={
+    req = urllib.request.Request(f"{BASE}/api/audio?name=moh", data=music, headers={
         "Authorization": "Basic " + base64.b64encode(f"admin:{WEBPASS}".encode()).decode(), "X-PBX": "1"})
-    assert urllib.request.urlopen(req, timeout=15).status == 200
+    assert urllib.request.urlopen(req, context=CTX, timeout=15).status == 200
     b = phone("101")
     ca, cb = connect(a, b)
     ca.hold()
@@ -582,10 +700,10 @@ def envio_de_audio_respeita_espaco():
     codes = []
     try:
         for i in range(7):
-            req = urllib.request.Request(f"http://{HOST}:{WEB_PORT}/api/audio?name=ivr_61{i}", data=big, headers={
+            req = urllib.request.Request(f"{BASE}/api/audio?name=ivr_61{i}", data=big, headers={
                 "Authorization": "Basic " + base64.b64encode(f"admin:{WEBPASS}".encode()).decode(), "X-PBX": "1"})
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with urllib.request.urlopen(req, context=CTX, timeout=60) as r:
                     codes.append(r.status)
             except urllib.error.HTTPError as e:
                 codes.append(e.code)
@@ -720,6 +838,11 @@ def login_do_echo_por_qr():
     conta = json.loads(AESGCM(bytes.fromhex(key)).decrypt(raw[:12], raw[12:], tok.encode()))
     assert conta["user"] == "100" and conta["pass"] == PASS["100"] and conta["port"] == SIP_PORT, conta
     assert conta["id"], conta
+    if BASE.startswith("https"):  # SIP/TLS: porta e certificado que o Echo vai fixar
+        import hashlib
+        cert = ssl.get_server_certificate((HOST, TLS_SIP_PORT))
+        assert conta["tlsPort"] == TLS_SIP_PORT, conta
+        assert conta["fp"] == hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest(), conta
     assert http(f"/prov/{tok}", auth=False)[0] == 404              # uma leitura só
     assert http(f"/prov/{'0' * 32}", auth=False)[0] == 404         # token errado
     assert http("/prov/curto", auth=False)[0] == 401               # fora do formato: exige login
@@ -733,7 +856,7 @@ def login_do_echo_por_qr():
 def configuracao_ida_e_volta():
     assert http("/api/config", ORIGINAL)[0] == 200
     assert http("/api/config")[1] == ORIGINAL
-    extra = "".join(f"ext={n}|x|segredo{n}||||0\n" for n in range(150, 161))  # passa de 10 ramais
+    extra = "".join(f"ext={n}|x|segredo{n}||||0\n" for n in range(150, 159))  # passa de 8 ramais
     for bad in ("queue=100|x|101\n", "ivr=700|x|1:100\n", "ivr=601|x|a:100\n", extra):
         code, text = http("/api/config", ORIGINAL + bad)
         assert code == 400, (bad, code, text)

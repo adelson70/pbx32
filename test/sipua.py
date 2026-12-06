@@ -1,5 +1,5 @@
 """Telefones SIP/RTP simulados (somente biblioteca padrão), em uma única thread."""
-import hashlib, random, re, select, socket, struct, time
+import hashlib, random, re, select, socket, ssl, struct, time
 
 UAS = []
 
@@ -53,6 +53,9 @@ def pump(timeout=0.02):
     ready, _, _ = select.select(list(socks), [], [], timeout)
     for s in ready:
         ua, call = socks[s]
+        if ua.tls and not call:
+            ua.read_stream()
+            continue
         data, addr = s.recvfrom(4096)
         if call:
             if len(data) >= 12:
@@ -78,26 +81,75 @@ def wait(pred, timeout=5, what="evento"):
 
 
 class UA:
-    def __init__(self, user, password, server, local_ip, realm_user=None):
-        self.user, self.password, self.server, self.ip = user, password, server, local_ip
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((local_ip, 0))
+    """tls=True: SIP/TLS por uma conexão TCP com o servidor (server = porta TLS), como um telefone de verdade:
+    tudo o que o PBX manda a este ramal chega pela mesma conexão."""
+    def __init__(self, user, password, server, local_ip, realm_user=None, tls=False):
+        self.user, self.password, self.server, self.ip, self.tls = user, password, server, local_ip, tls
+        if tls:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # certificado autoassinado do PBX
+            raw = socket.create_connection(server, 5, source_address=(local_ip, 0))
+            self.sock = ctx.wrap_socket(raw)
+            self.cert = self.sock.getpeercert(binary_form=True)
+            self.sock.setblocking(False)
+            self.buf, self.pongs, self.closed = b"", 0, False
+        else:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.bind((local_ip, 0))
         self.port = self.sock.getsockname()[1]
         self.inbox, self.calls, self.notifies, self.seen = [], [], [], {}
         UAS.append(self)
+
+    def read_stream(self):
+        while True:
+            try:
+                data = self.sock.recv(65536)
+            except (ssl.SSLWantReadError, BlockingIOError):
+                break
+            except (ssl.SSLError, OSError):
+                data = b""
+            if not data:
+                self.closed = True
+                UAS.remove(self)
+                return
+            self.buf += data
+            if not self.sock.pending():
+                break
+        while True:
+            lead = len(self.buf) - len(self.buf.lstrip(b"\r\n"))
+            if lead:
+                self.pongs += self.buf[:lead].count(b"\r\n") if lead < 4 else 0
+                self.buf = self.buf[lead:]
+            he = self.buf.find(b"\r\n\r\n")
+            if he < 0:
+                return
+            m = re.search(rb"\r\n(?:content-length|l)\s*:\s*(\d+)", self.buf[:he + 2], re.I)
+            end = he + 4 + (int(m.group(1)) if m else 0)
+            if len(self.buf) < end:
+                return
+            msg, self.buf = self.buf[:end], self.buf[end:]
+            self.on_sip(Msg(msg, self.server))
 
     def close(self):
         for c in self.calls:
             c.rtp.close()
         self.sock.close()
-        UAS.remove(self)
+        if self in UAS:
+            UAS.remove(self)
 
     @property
     def contact(self):
-        return f"<sip:{self.user}@{self.ip}:{self.port}>"
+        return f"<sip:{self.user}@{self.ip}:{self.port};transport=tls>" if self.tls else f"<sip:{self.user}@{self.ip}:{self.port}>"
 
     def send(self, text, addr=None):
-        self.sock.sendto(text.encode(), addr or self.server)
+        if not self.tls:
+            return self.sock.sendto(text.encode(), addr or self.server)
+        data = text.encode()
+        while data:
+            try:
+                data = data[self.sock.send(data):]
+            except (ssl.SSLWantWriteError, ssl.SSLWantReadError, BlockingIOError):
+                select.select([], [self.sock], [], 1)
 
     def on_sip(self, m):
         if m.method:
@@ -158,7 +210,7 @@ class UA:
 
     def request(self, method, uri, frm, to, callid, cseq, extra="", body="", ctype="application/sdp", branch=None):
         branch = branch or "z9hG4bK" + rnd()
-        text = (f"{method} {uri} SIP/2.0\r\nVia: SIP/2.0/UDP {self.ip}:{self.port};branch={branch};rport\r\n"
+        text = (f"{method} {uri} SIP/2.0\r\nVia: SIP/2.0/{'TLS' if self.tls else 'UDP'} {self.ip}:{self.port};branch={branch};rport\r\n"
                 f"Max-Forwards: 70\r\nFrom: {frm}\r\nTo: {to}\r\nCall-ID: {callid}\r\nCSeq: {cseq} {method}\r\n{extra}")
         if body:
             text += f"Content-Type: {ctype}\r\n"

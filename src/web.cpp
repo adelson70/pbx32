@@ -4,33 +4,43 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "tls.h"
 #include "web_page.h"
 
 static const size_t MAX_BODY = 12000;
 static const size_t MAX_AUDIO = 8000 * 45;  // 45 s
 static const size_t FS_SPARE = 64 * 1024;    // folga mínima que fica livre na flash
 
-bool Web::begin(Pbx *pbx, const string &password, uint16_t port) {
-  pbx_ = pbx;
-  pass_ = password;
-  lfd_ = socket(AF_INET, SOCK_STREAM, 0);
-  if (lfd_ < 0) return false;
+int Web::listenOn(uint16_t port) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
   int one = 1;
-  setsockopt(lfd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   sockaddr_in s;
   memset(&s, 0, sizeof s);
   s.sin_family = AF_INET;
   s.sin_port = htons(port);
-  if (bind(lfd_, (sockaddr *)&s, sizeof s) || listen(lfd_, 4)) {
-    close(lfd_);
-    lfd_ = -1;
-    return false;
+  if (bind(fd, (sockaddr *)&s, sizeof s) || listen(fd, 4)) {
+    close(fd);
+    return -1;
   }
-  setNonBlock(lfd_);
-  return true;
+  setNonBlock(fd);
+  return fd;
+}
+
+bool Web::begin(Pbx *pbx, const string &password, uint16_t port, uint16_t tlsPort) {
+  pbx_ = pbx;
+  pass_ = password;
+  lfd_ = listenOn(port);
+  if (tlsPort) {
+    sfd_ = listenOn(tlsPort);
+    if (sfd_ >= 0) tlsPort_ = tlsPort;
+  }
+  return lfd_ >= 0 && (!tlsPort || sfd_ >= 0);
 }
 
 void Web::closeClient(Client &c) {
+  plat_tls_free(c.tls);
   if (c.fd >= 0) close(c.fd);
   delete c.body;
   if (c.up) { // envio interrompido: não deixa arquivo pela metade
@@ -43,20 +53,59 @@ void Web::closeClient(Client &c) {
 
 void Web::addFds(fd_set &rd, fd_set &wr, int &maxfd) {
   if (lfd_ < 0) return;
-  bool room = false;
+  bool room = false, shaking = false;
   for (Client &c : c_) {
     if (c.fd < 0) {
       room = true;
       continue;
     }
+    shaking |= !c.ready;
     if (!c.out.empty()) FD_SET(c.fd, &wr);
     FD_SET(c.fd, &rd);
     if (c.fd > maxfd) maxfd = c.fd;
   }
-  if (room) {
-    FD_SET(lfd_, &rd);
-    if (lfd_ > maxfd) maxfd = lfd_;
+  if (!room) return;
+  FD_SET(lfd_, &rd);
+  if (lfd_ > maxfd) maxfd = lfd_;
+  // um handshake por vez (contas de chave pública seguram o laço na placa)
+  if (sfd_ >= 0 && !shaking) {
+    FD_SET(sfd_, &rd);
+    if (sfd_ > maxfd) maxfd = sfd_;
   }
+}
+
+void Web::accept1(int lfd, bool tls, uint32_t now) {
+  // TLS pede mais memória de uma vez (handshake): só aceita com folga
+  uint32_t need = tls ? 20000 : 12000;
+  bool tight = plat_largest_block() && plat_largest_block() < need;
+  for (Client &c : c_) {
+    if (c.fd >= 0) continue;
+    int fd = accept(lfd, nullptr, nullptr);
+    if (fd < 0) return;
+    if (tight || (tls && lowMemory())) return (void)close(fd);
+    setNonBlock(fd);
+    if (tls && !(c.tls = plat_tls_new(fd))) return (void)close(fd);
+    c.fd = fd;
+    c.ready = !tls;
+    c.since = now;
+    if (tls) onData(c);  // o ClientHello pode já ter chegado
+    return;
+  }
+}
+
+int Web::readSome(Client &c, char *b, size_t n) {
+  if (!c.tls) {
+    int r = recv(c.fd, b, n, 0);
+    if (r > 0) return r;
+    return r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK) ? -1 : 0;
+  }
+  if (!c.ready) {
+    int h = plat_tls_handshake(c.tls);
+    if (h <= 0) return h;
+    c.ready = true;
+    c.since = plat_ms();
+  }
+  return plat_tls_read(c.tls, b, n);
 }
 
 void Web::handle(const fd_set &rd, const fd_set &wr) {
@@ -73,16 +122,8 @@ void Web::handle(const fd_set &rd, const fd_set &wr) {
     if (FD_ISSET(c.fd, &rd)) onData(c);
     if (c.fd >= 0 && !c.out.empty() && FD_ISSET(c.fd, &wr)) flush(c);
   }
-  if (FD_ISSET(lfd_, &rd)) {
-    bool tight = plat_largest_block() && plat_largest_block() < 12000;
-    for (Client &c : c_) {
-      if (c.fd >= 0) continue;
-      c.fd = accept(lfd_, nullptr, nullptr);
-      if (c.fd >= 0 && tight) close(c.fd), c.fd = -1;
-      if (c.fd >= 0) setNonBlock(c.fd), c.since = now;
-      break;
-    }
-  }
+  if (FD_ISSET(lfd_, &rd)) accept1(lfd_, false, now);
+  if (sfd_ >= 0 && FD_ISSET(sfd_, &rd)) accept1(sfd_, true, now);
   // Tempo real adaptativo: 0,5 s com o PBX ocioso, até 3 s em carga, para o áudio ter prioridade.
   if (!anySse) return;
   uint32_t media = 0;
@@ -102,10 +143,20 @@ void Web::handle(const fd_set &rd, const fd_set &wr) {
 }
 
 void Web::flush(Client &c) {
-  int n = send(c.fd, c.out.data() + c.sent, std::min<size_t>(c.out.size() - c.sent, 1436), MSG_NOSIGNAL);
-  if (n < 0) {
-    if (errno != EAGAIN && errno != EWOULDBLOCK) closeClient(c);
-    return;
+  int n;
+  if (c.tls) {
+    // mbedTLS: depois de "esperar", repetir com os mesmos bytes (c.out/c.sent não mudam)
+    n = plat_tls_write(c.tls, c.out.data() + c.sent, std::min<size_t>(c.out.size() - c.sent, 4096));
+    if (n <= 0) {
+      if (n < 0) closeClient(c);
+      return;
+    }
+  } else {
+    n = send(c.fd, c.out.data() + c.sent, std::min<size_t>(c.out.size() - c.sent, 1436), MSG_NOSIGNAL);
+    if (n < 0) {
+      if (errno != EAGAIN && errno != EWOULDBLOCK) closeClient(c);
+      return;
+    }
   }
   c.sent += n;
   c.since = plat_ms();
@@ -128,24 +179,28 @@ void Web::flush(Client &c) {
 }
 
 void Web::onData(Client &c) {
-  char b[1024];
-  int n = recv(c.fd, b, sizeof b, 0);
-  if (n <= 0) {
-    if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) closeClient(c);
-    return;
-  }
-  if (c.drain) {  // fechar com dados por ler faz o TCP mandar RST e o navegador não vê a resposta
-    c.drain -= std::min<size_t>(c.drain, n);
+  // No TLS o registro decifrado pode sobrar no mbedTLS/OpenSSL, onde o select não enxerga: lê até esvaziar.
+  do {
+    char b[1024];
+    int n = readSome(c, b, sizeof b);
+    if (n < 0) return closeClient(c);
+    if (n == 0) return;
+    if (c.drain) {  // fechar com dados por ler faz o TCP mandar RST e o navegador não vê a resposta
+      c.drain -= std::min<size_t>(c.drain, n);
+      c.since = plat_ms();
+      if (!c.drain && c.out.empty()) return closeClient(c);
+      continue;
+    }
+    if (c.sse || !c.out.empty()) return;
     c.since = plat_ms();
-    if (!c.drain && c.out.empty()) closeClient(c);
-    return;
-  }
-  if (c.sse || !c.out.empty()) return;
-  c.since = plat_ms();
-  if (c.up) return uploadData(c, b, n);
-  c.in.append(b, n);
-  if (c.in.size() > MAX_BODY + 2048) return closeClient(c);
-  process(c);
+    if (c.up) {
+      uploadData(c, b, n);
+      continue;
+    }
+    c.in.append(b, n);
+    if (c.in.size() > MAX_BODY + 2048) return closeClient(c);
+    process(c);
+  } while (c.fd >= 0 && c.tls && plat_tls_pending(c.tls));
 }
 
 void Web::uploadData(Client &c, const char *d, size_t n) {
@@ -202,7 +257,10 @@ bool Web::provision(Client &c, const string &tok) {
     Extension *e = pbx_->cfg.ext(use.ext);
     if ((int32_t)(plat_ms() - use.until) >= 0 || !e) return false;
     string js = "{\"user\":" + jsonStr(e->num) + ",\"pass\":" + jsonStr(e->pass) + ",\"name\":" + jsonStr(e->name) +
-                ",\"server\":" + jsonStr(pbx_->ip()) + fmt(",\"port\":%u", (unsigned)pbx_->sipPort()) + ",\"id\":" + jsonStr(plat_device_id()) + "}";
+                ",\"server\":" + jsonStr(pbx_->ip()) + fmt(",\"port\":%u", (unsigned)pbx_->sipPort()) + ",\"id\":" + jsonStr(plat_device_id());
+    // SIP/TLS: porta e SHA-256 do certificado (o Echo fixa este certificado; vem cifrado com a chave do QR)
+    if (pbx_->tlsPort()) js += fmt(",\"tlsPort\":%u", (unsigned)pbx_->tlsPort()) + ",\"fp\":" + jsonStr(pbx_->fingerprint());
+    js += "}";
     uint8_t key[16], iv[12], tag[16];
     for (int i = 0; i < 16; i++) key[i] = (uint8_t)strtoul(use.key.substr(i * 2, 2).c_str(), nullptr, 16);
     for (int i = 0; i < 12; i++) iv[i] = (uint8_t)plat_random();
@@ -235,6 +293,19 @@ void Web::process(Client &c) {
   if (method == "GET" && path.compare(0, 6, "/prov/") == 0 && isHex32(path.substr(6))) {
     if (!provision(c, path.substr(6))) reply(c, 404, "text/plain", "QR vencido ou ja usado");
     return;
+  }
+  // Com HTTPS ligado, o HTTP só leva para lá: a senha do painel e as dos ramais não andam em claro.
+  if (sfd_ >= 0 && !c.tls) {
+    string host;
+    p = low.find("\nhost:");
+    if (p != string::npos) host = trim(head.substr(p + 6, head.find("\r", p + 1) - p - 6));
+    // só caracteres de nome/IP (inclusive IPv6 entre colchetes): nada de quebra de linha no Location
+    if (host.empty() || host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]") != string::npos)
+      host = pbx_->ip();
+    host = host[0] == '[' ? host.substr(0, host.find(']') + 1) : host.substr(0, host.find(':'));
+    string to = "https://" + host + (tlsPort_ == 443 ? "" : fmt(":%u", tlsPort_)) + "/";
+    // 302, não 301: o navegador não guarda para sempre (se o TLS um dia não subir, o HTTP volta a servir)
+    return reply(c, 302, "text/plain", "use " + to, "Location: " + to + "\r\n");
   }
   bool authed = false;
   p = low.find("authorization: basic ");

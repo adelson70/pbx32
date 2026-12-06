@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Quanto o tempo real custa de memória: python3 test/mempanel.py IP"""
-import base64, json, pathlib, re, select, socket, sys, time, urllib.request
+import base64, json, pathlib, re, select, socket, ssl, sys, time, urllib.request
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOST = sys.argv[1]
 AUTH = "Basic " + base64.b64encode(("admin:" + re.search(r'PBX_ADMIN_PASSWORD\s+"([^"]+)"',
                                     (ROOT / "secrets.h").read_text()).group(1)).encode()).decode()
 
 
+CTX = ssl._create_unverified_context()  # certificado próprio da placa
+
+
 def status():
-    r = urllib.request.Request(f"http://{HOST}/api/status", headers={"Authorization": AUTH})
-    return json.load(urllib.request.urlopen(r, timeout=8))
+    r = urllib.request.Request(f"https://{HOST}/api/status", headers={"Authorization": AUTH})
+    return json.load(urllib.request.urlopen(r, timeout=8, context=CTX))
 
 
 socks = []
@@ -30,7 +33,7 @@ def measure(label):
 
 measure("sem abas extras")
 for n in (1, 2, 3):
-    s = socket.create_connection((HOST, 80))
+    s = CTX.wrap_socket(socket.create_connection((HOST, 443)))
     s.sendall(f"GET /api/events HTTP/1.1\r\nHost: x\r\nAuthorization: {AUTH}\r\n\r\n".encode())
     socks.append(s)
     measure(f"+{n} aba(s) em tempo real")

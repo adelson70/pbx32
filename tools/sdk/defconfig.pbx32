@@ -1,0 +1,14 @@
+# Ajustes do PBX32 sobre o SDK do Arduino ESP32 3.3.12 (ESP-IDF v5.5.5). Aplicados por tools/sdk/build_sdk.sh.
+# TLS: buffers do mbedTLS alocados só quando usados (conexão ociosa ocupa bem menos).
+# Exige DTLS desligado; o PBX não usa DTLS (as chaves SRTP vão no SDP, SDES).
+# CONFIG_MBEDTLS_SSL_PROTO_DTLS is not set
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+# Não usar DYNAMIC_FREE_CONFIG_DATA: libera certificado e chave depois do 1º handshake (servidor fica sem eles).
+# CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA is not set
+# CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set
+# Sockets: 8 conexões SIP/TLS + 2 escutas SIP + HTTP/HTTPS + clientes do painel + mDNS.
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_LWIP_MAX_ACTIVE_TCP=24
+# Fila do socket SIP UDP: aguenta rajadas (era 6).
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=8

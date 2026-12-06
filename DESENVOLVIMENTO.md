@@ -1,7 +1,7 @@
 # PBX32 — guia para quem for testar e revisar
 
 PBX SIP single-tenant num ESP32 DevKit (ESP32-D0WD-V3, 4 MB, sem PSRAM). Escrito em 2026-12-03, revisto no mesmo dia.
-**Decisão do dono: no máximo 10 ramais** (`MAX_EXTS`); o painel mostra sempre as 10 vagas. Dimensione tudo por isso.
+**Decisão do dono: no máximo 8 ramais** (`MAX_EXTS`; eram 10 até 2026-12-05, reduzido para caber TLS); o painel mostra sempre as 8 vagas. Dimensione tudo por isso.
 Um aparelho (IP) só registra um ramal por vez (`one_per_device`, padrão ligado; os testes desligam).
 Correio de voz foi removido a pedido do dono (sem `*97`, sem tela Recados).
 Placa em `/dev/ttyUSB0`; no último teste, IP `192.168.10.100` / `pbx.local` (2026-12-05; DHCP, pode mudar). Uso e recursos: `README.md`.
@@ -36,7 +36,7 @@ Grafo do código: `graphify-out/` (`graphify explain "Pbx"`; atualizar com `grap
 ## Comandos
 
 ```sh
-make test                    # build de PC + 36 testes (portas 15060/18080, 10000+)
+make test                    # build de PC + 41 testes (portas 15060/18080 e TLS +1; PBX_NO_TLS=1 sem TLS)
 python3 test/pjsua_test.py [--device IP]   # 5 cenários com pjsua real (PJSIP 2.18; antes: tools/build_pjsua.sh)
 make flash                   # grava firmware (a serial falha às vezes: repetir)
 make fs                      # regrava dados: APAGA configuração e áudios enviados da placa
@@ -45,6 +45,7 @@ python3 test/run.py --device IP            # suíte na placa (usa config atual e
 python3 test/capacity.py --device IP --ptime 20|40|60 --steps 8,12,14 --secs 15 [--direct] [--transcode] [--upload]
 python3 test/stress.py IP 15               # carga leve, 300 chamadas em série, fragmentos, fuzz
 python3 test/viewer.py IP SEGUNDOS [abas]  # imita o painel aberto; anota quedas e reinícios
+python3 test/tlsmem.py IP [conexoes] [abas] # RAM com conexões SIP/TLS e HTTPS abertas
 PBX_PASS=... node tools/panel_open.js http://IP/ SEGUNDOS   # Chrome real no painel
 python3 test/mempanel.py IP ; python3 tools/status.py IP
 tools/ab.sh NOME "-DPBX_TOS=0xA0"          # compara variantes de compilação
@@ -64,8 +65,15 @@ Na placa, `fila_espera_distribui_em_rodizio` e `fila_cheia_espera_atendente_livr
 - Memória alocada por `plat_alloc32` só aceita acesso de 32 bits (usar `mem32_read/write`).
 - Medir memória com `MALLOC_CAP_8BIT`; `ESP.getFreeHeap()` inclui IRAM e engana (já causou reinício).
 - `MIN_HEAP` (40000) recusa chamada nova com 503; sem isso a placa aborta por falta de memória.
-- No máximo 16 sockets (SIP, HTTP, clientes web, mDNS); RTP não usa sockets.
-- A fila UDP do socket SIP guarda só 6 pacotes (`CONFIG_LWIP_UDP_RECVMBOX_SIZE=6`, SDK pré-compilado):
+- O firmware usa o SDK recompilado (`tools/sdk/build_sdk.sh` → `~/esp/pbx32-sdk`, ajustes em
+  `tools/sdk/defconfig.pbx32`); `make firmware SDK=` usa o original. No original o TLS não cabe (buffers fixos de 16 KB).
+- No máximo 24 sockets (SIP UDP e TLS, conexões TLS, HTTP/HTTPS, clientes web, mDNS); RTP não usa sockets.
+- Nunca `CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA`: libera certificado e chave depois do 1º handshake e todos os
+  seguintes falham (`handshake failure`). Já aconteceu em 2026-12-06.
+- TLS: escrita interrompida (`WANT_WRITE`) repete com o mesmo tamanho (`Conn::wlen`); poucos handshakes por vez
+  (um por IP); conexão sem ramal registrado fecha em 20 s; `plat_tls_free` manda close_notify (sem ele o cliente
+  descarta a sessão e todo pedido do painel custava ~0,5 s de CPU).
+- A fila UDP do socket SIP guarda 16 pacotes (`CONFIG_LWIP_UDP_RECVMBOX_SIZE=16`; eram 6 no SDK original):
   nada de rajadas. `directTick` manda no máximo 2 re-INVITE/OPTIONS a cada 250 ms (sem isso o 32º INVITE se perdia).
 - Nunca enviar RTP a um telefone em mídia direta (nem com re-INVITE pendente): o pjsua aprende o endereço de
   origem do áudio (latching) e os dois voltavam a falar com a placa (falhou 1 em 3 antes da correção).
@@ -114,13 +122,17 @@ Visualizador SSE aberto ~2 h: 7 reinícios, todos gravações de firmware (motiv
 - Tronco só com operadora simulada na mesma rede; sem NAT/STUN.
 - Telefones no mesmo Wi-Fi (o áudio ocuparia o rádio duas vezes; espere menos chamadas).
 - Estabilidade por horas ou dias, queda e volta do Wi-Fi, troca de IP, falta de energia durante gravação.
-- Conferência com mais de 3, muitas esperas em fila vindas do tronco, 10 ramais registrados de uma vez.
+- Conferência com mais de 3, muitas esperas em fila vindas do tronco, 8 ramais registrados de uma vez.
 - Mídia direta com telefones em sub-redes diferentes ou atrás de NAT (pressupõe a mesma LAN).
 - Carga com transcodificação A-law/µ-law.
 
 ## Pontos para revisão de código e segurança
 
-- HTTP Basic sem TLS expõe a senha de admin e as dos ramais na rede local; no SIP trafega só o digest. Não expor à internet.
+- Painel em HTTPS com certificado autoassinado (o navegador avisa); o HTTP só serve `/prov/` e redireciona o resto
+  (302). Um navegador com Basic em cache manda a senha uma vez em HTTP antes do redirecionamento. Não expor à internet.
+- SIP/TLS: o Echo fixa o certificado pelo QR. Telefones de terceiros normalmente não conferem certificado
+  autoassinado. Telefone que reconecta por outra porta no meio de uma chamada: o PBX ainda manda BYE/re-INVITE à
+  conexão antiga (perdidos); a chamada cai pelo tempo.
 - `/prov/TOKEN` (login do Echo por QR) responde sem a senha do painel, uma vez só (5 min, até 4 ativos, só na RAM),
   com a conta cifrada em AES-128-GCM pela chave do QR. O painel em HTTP transmite token e chave ao navegador:
   quem ouvir o carregamento do painel (que já expõe a senha de admin no Basic) consegue a conta.

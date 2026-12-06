@@ -3,7 +3,7 @@
 Registrado em 2026-12-04, a fazer depois. Vem de leitura do código; nada aqui foi capturado na rede.
 Estimativas estão marcadas como tal.
 
-## 1. TLS e cifragem (não implementados)
+## 1. TLS e cifragem — SIP/TLS e HTTPS feitos em 2026-12-06; SRTP não
 
 Não há decisão registrada de deixar de fora: o projeto priorizou leveza e uso só na rede local.
 
@@ -36,13 +36,20 @@ exigem recompilar o SDK e ainda ficaria apertado.
       4 conexões couberam e a 5ª caiu. **Conta, não medida com o PBX junto:** ~161 KB livres menos `MIN_HEAP`
       dão ~3 conexões sem chamadas. HTTPS no painel: uma aba, no limite (página, SSE e API abrem conexões em paralelo;
       com 4 o maior bloco livre caiu a 14 KB) e só limitando as conexões TLS simultâneas. SIP/TLS para 10 ramais, não.
-- [ ] **1. HTTPS no painel.** Protege a senha de admin e as dos ramais. Certificado próprio gera aviso no
-      navegador. Considerar o SSE aberto (conexão permanente) e `/prov/TOKEN`, que o Echo busca por HTTP.
+- [x] **SDK recompilado** (`tools/sdk`): buffers dinâmicos do mbedTLS, DTLS desligado, 24 sockets.
+      Medido na placa em 2026-12-06 com o PBX: 8 conexões SIP/TLS paradas ocupam ~22 KB (~2,8 KB cada) e 2 abas
+      HTTPS com eventos ~7 KB; sobram ~77 KB acima de `MIN_HEAP`. Handshake completo ~0,5 s; retomado ~15 ms.
+      Capacidade com TLS no ar: 8 chamadas pela placa com 0,04 % de perda, p99 29 ms.
+- [x] **1. HTTPS no painel** (porta 443; HTTP redireciona, menos `/prov/`). Certificado próprio gera aviso.
 - [ ] **2. SRTP em mídia direta.** A placa só repassa as chaves entre os ramais (SDP). Chamadas que passam
       pela placa (URA, fila, conferência, música, transcodificação) exigiriam a placa cifrar.
-- [ ] **3. SIP sobre TLS.** Sem ele, as chaves SDES do passo 2 vão em claro e o ganho é pequeno. É o passo mais
-      pesado; provavelmente não cabe para os 10 ramais sem recompilar o SDK. Também precisa de SIP por TCP,
-      que não existe hoje. DTLS-SRTP é a alternativa a avaliar (protege de quem só escuta, sem TLS no SIP).
+- [x] **3. SIP sobre TLS** (porta 5061, 8 ramais; `tls_only=1` recusa ramal por UDP). O Echo entra por TLS pelo QR
+      e fixa o certificado (testado no PC: certificado errado não chega a mandar REGISTER).
+- [ ] Echo no Android com TLS: o PJSIP do Android estava sem TLS (mbedTLS num caminho antigo); recompilado em
+      2026-12-06, falta testar no celular (QR, registro TLS e certificado errado).
+- [ ] Decidir se `tls_only` fica ligado na placa (hoje desligado: telefones de terceiros podem seguir em UDP).
+- [ ] Limite: quem abre muitas conexões TLS na LAN ainda pode atrasar a entrada de telefones (handshake limitado
+      a 2 por vez, um por IP; conexão sem ramal sai em 20 s ou quando falta vaga).
 
 ## 2. Perda de registro demora a aparecer — feito em 2026-12-05
 
@@ -66,7 +73,8 @@ Decisão do dono: o último registro vence e o anterior sai (não há mais o 403
 
 - [x] Estados `chamando`/`tocando`/`em chamada` com celular e PC (`/api/status`), nos dois sentidos, espera e grupo 200.
 - [ ] Conferir visualmente a linha `origem → destino` no painel.
-- [ ] Troca de ramal no mesmo aparelho (o último registro vence).
+- [x] Troca de ramal no mesmo aparelho (2026-12-05, `echo_cli` no PC: 101 e depois 103; o 103 ficou e o 101 saiu do
+      painel, enquanto o cliente ainda mostrava o 101 como registrado, como descrito no item 3).
 - [x] Transferência cega feita no celular (para a URA).
 - [ ] Linha única na tela com transferência, fila e grupo (fila 300 só tem o ramal 100).
 - [x] Depois da transferência, o destino mostrado acompanha (101 → 600, URA). Corrigido e conferido com o celular.
@@ -87,8 +95,17 @@ Decisão do dono: o último registro vence e o anterior sai (não há mais o 403
 - Limites: contas salvas antes disso, ou digitadas à mão, não têm a identificação e não são substituídas.
   Reservar o IP da placa no roteador evita o problema.
 
+## 4b. Echo (2026-12-05)
+
+- [x] Bandeja no desktop: fechar a janela esconde, "Sair" no menu encerra. Só liga se houver bandeja
+      (StatusNotifierWatcher); no GNOME sem a extensão AppIndicator, fechar continua encerrando.
+- [x] `.so` do Android alinhada a 16 KB.
+- [x] Chamada perdida não deixa mais o app sobre a tela bloqueada (conferido no celular, simulando o toque no aviso).
+- [ ] O aviso em tela cheia não abriu com a tela apagada (S23 FE). `USE_FULL_SCREEN_INTENT` estava negada
+      (app instalado por adb); liberada com `appops`, mesmo assim só veio a notificação. Causa não investigada.
+
 ## 5. Outros
 
-- [ ] Trocar as senhas dos ramais 100–105: foram exibidas numa sessão de trabalho anterior.
+- [ ] Trocar as senhas dos ramais 100–105: foram exibidas numa sessão de trabalho anterior (e de novo em 2026-12-05).
 
 Instabilidades, medições e pontos de revisão de segurança mais antigos continuam em `DESENVOLVIMENTO.md`.

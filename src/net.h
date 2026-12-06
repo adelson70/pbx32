@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <fcntl.h>
@@ -25,8 +26,10 @@
 struct Addr {
   uint32_t ip = 0;   // ordem de rede
   uint16_t port = 0; // ordem do host
+  bool tls = false;  // SIP: veio (e responde) pela conexão TLS deste ip:porta
   bool valid() const { return ip && port; }
-  bool operator==(const Addr &o) const { return ip == o.ip && port == o.port; }
+  // o transporte conta: um UDP forjado com o IP:porta de uma conexão TLS não é a mesma origem
+  bool operator==(const Addr &o) const { return ip == o.ip && port == o.port && tls == o.tls; }
   sockaddr_in sa() const {
     sockaddr_in s;
     memset(&s, 0, sizeof s);
