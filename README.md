@@ -118,11 +118,28 @@ O que falta e o plano: [PENDENCIAS.md](PENDENCIAS.md).
 
 ## Instalar do zero
 
+Crie fora do repositório um arquivo com a sua rede Wi-Fi (2,4 GHz):
+
+```c
+#define WIFI_SSID "nome da rede"
+#define WIFI_PASSWORD "senha da rede"
+```
+
 ```sh
+git clone https://github.com/adelson70/pbx32.git && cd pbx32
+tools/sdk/build_sdk.sh            # recompila o SDK do ESP32 em ~/esp/pbx32-sdk (necessário para o TLS caber na RAM)
 python3 tools/prompts.py          # gera os anúncios (espeak-ng + ffmpeg)
 python3 tools/setup.py CAMINHO/secrets_com_wifi.h   # cria secrets.h e data/config.txt com senhas aleatórias
 make flash && make fs             # firmware e dados (make fs apaga a configuração e os áudios enviados)
 make monitor                      # mostra o IP
 ```
 
-Precisa de `arduino-cli` com o core `esp32:esp32` 3.3.x.
+Precisa de `arduino-cli` com o core `esp32:esp32` 3.3.12 (a versão do SDK recompilado). A senha do painel fica em
+`secrets.h` e as dos ramais em `data/config.txt`; os dois ficam fora do Git.
+
+Para experimentar sem a placa, `make test` compila o mesmo núcleo no PC e roda a suíte (precisa de `g++` e OpenSSL).
+
+## Licença
+
+[MIT](LICENSE): use, modifique e distribua à vontade, mantendo o aviso de copyright. Sem garantia. Projeto em
+desenvolvimento, só para rede local: não exponha a placa à internet.
