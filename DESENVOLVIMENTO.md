@@ -122,7 +122,7 @@ Visualizador SSE aberto ~2 h: 7 reinícios, todos gravações de firmware (motiv
 
 - Aparelho IP físico ou outro softphone (Zoiper, Linphone, Grandstream, Yealink). pjsua é real e independente,
   mas é uma pilha só. Aparelhos podem recusar o re-INVITE da mídia direta (aí seguem pela placa: `noDirect`).
-- O app Echo (Electron) em si: testado só o motor PJSIP dele, via pjsua.
+- O app Echo (Tauri) já foi testado no PC e num Galaxy S23 FE; o que falta nele está em `PENDENCIAS.md`.
 - Tronco só com operadora simulada na mesma rede; sem NAT/STUN.
 - Telefones no mesmo Wi-Fi (o áudio ocuparia o rádio duas vezes; espere menos chamadas).
 - Estabilidade por horas ou dias, queda e volta do Wi-Fi, troca de IP, falta de energia durante gravação.

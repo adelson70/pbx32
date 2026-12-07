@@ -127,4 +127,31 @@ Decisão do dono: o último registro vence e o anterior sai (não há mais o 403
 
 - [ ] Trocar as senhas dos ramais 100–105: foram exibidas numa sessão de trabalho anterior (e de novo em 2026-12-05).
 
+## 6. Levantamento de 2026-12-07 (leitura do código, nada executado)
+
+Pendências só do app ficam em `../softphone/PENDENCIAS.md` (repositório do Echo).
+
+### Operação
+
+- [ ] Atualização só por USB: `PartitionScheme=no_ota` (`Makefile`). OTA exige rever as partições (4 MB de flash).
+- [ ] Wi-Fi e senha do painel compilados de `secrets.h`: trocar exige regravar o firmware.
+- [ ] Sem a rede no boot, a placa reinicia a cada 60 s (`setup()` em `pbx32.ino`), sem modo de recuperação.
+- [ ] Histórico só na RAM: 40 chamadas, perdidas ao reiniciar (gravar na flash com áudio pela placa causa engasgo).
+- [ ] Backup e restauração pelo painel: não encontrados (`/api/config` lê e grava a configuração, sem os áudios).
+
+### Segurança
+
+- [ ] Tronco aceito só pelo par IP:porta, falsificável na LAN.
+
+### Testes que faltam
+
+- [ ] Telefone IP físico e outro softphone (Zoiper, Linphone).
+- [ ] Operadora real e NAT.
+- [ ] Dias seguidos ligado, queda e volta do Wi-Fi, troca de IP, falta de energia durante gravação.
+- [ ] Queixa "cai com o painel aberto": não reproduzida nem explicada (`DESENVOLVIMENTO.md`, instabilidades).
+
+### Decisão do dono
+
+- [ ] Codec oferecido ao chamado (item 1). Recomendação: só o de quem liga e, com 488, repetir com os dois.
+
 Instabilidades, medições e pontos de revisão de segurança mais antigos continuam em `DESENVOLVIMENTO.md`.
